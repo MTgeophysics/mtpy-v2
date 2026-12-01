@@ -838,32 +838,37 @@ class PlotStrike(PlotBase):
                 status.object = "⚠️ Rotation Angle must be a number."
                 status.styles = {"color": "#7a5200"}
                 return
-            self.plot_type = mode_options.get(w_mode.value, 2)
-            if self.plot_type == 2:
-                self.plot_orientation = "h"
-            else:
-                self.plot_orientation = "v"
-            selected = set(w_estimates.value)
-            self.plot_invariant = "Invariant" in selected
-            self.plot_pt = "Phase Tensor" in selected
-            self.plot_tipper = "Tipper" in selected
+            try:
+                self.plot_type = mode_options.get(w_mode.value, 2)
+                if self.plot_type == 2:
+                    self.plot_orientation = "h"
+                else:
+                    self.plot_orientation = "v"
+                selected = set(w_estimates.value)
+                self.plot_invariant = "Invariant" in selected
+                self.plot_pt = "Phase Tensor" in selected
+                self.plot_tipper = "Tipper" in selected
 
-            self.color = bool(w_use_dynamic_colors.value)
-            self.color_inv = self._hex_to_rgb(w_color_inv.value)
-            self.color_pt = self._hex_to_rgb(w_color_pt.value)
-            self.color_tip = self._hex_to_rgb(w_color_tip.value)
+                self.color = bool(w_use_dynamic_colors.value)
+                self.color_inv = self._hex_to_rgb(w_color_inv.value)
+                self.color_pt = self._hex_to_rgb(w_color_pt.value)
+                self.color_tip = self._hex_to_rgb(w_color_tip.value)
 
-            layout = self.plot(show=False)
-            plot_pane.object = layout
+                layout = self.plot(show=False)
+                plot_pane.object = layout
 
-            if layout is None or len(self.figures) == 0:
-                status.object = (
-                    "⚠️ No strike plots available for the current selection."
-                )
-                status.styles = {"color": "#7a5200"}
-            else:
-                status.object = "✅ Strike plot rendered."
-                status.styles = {"color": "#1a6600"}
+                if layout is None or len(self.figures) == 0:
+                    status.object = (
+                        "⚠️ No strike plots available for the current selection."
+                    )
+                    status.styles = {"color": "#7a5200"}
+                else:
+                    status.object = "✅ Strike plot rendered."
+                    status.styles = {"color": "#1a6600"}
+            except Exception as exc:
+                status.object = f"❌ Plot Error: `{type(exc).__name__}: {exc}`"
+                status.styles = {"color": "#b00020"}
+                plot_pane.object = None
 
         refresh_btn.on_click(_refresh)
         _refresh()

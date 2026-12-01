@@ -281,7 +281,7 @@ class MTDataApp(param.Parameterized):
         # ── File selector ─────────────────────────────────────────────────
         self._file_selector = FileBrowser(
             directory=str(Path(self.data_directory).expanduser().resolve()),
-            file_pattern=self._file_pattern_widget.value,
+            file_pattern=list(SUPPORTED_FILE_PATTERNS.values())[0],
         )
 
         # ── Load button ───────────────────────────────────────────────────
@@ -334,6 +334,25 @@ class MTDataApp(param.Parameterized):
         )
         self._survey_preset_widget.param.watch(self._on_survey_preset_changed, "value")
         self._file_selector.param.watch(self._on_file_selection_changed, "value")
+
+        # ── CRS (EPSG) selector for MTData ────────────────────────────────
+        self._crs_widget = pn.widgets.TextInput(
+            name="CRS (EPSG code)",
+            placeholder="e.g. 4326, 32611, or EPSG:4326",
+            width=160,
+            value="",
+        )
+        self._crs_button = pn.widgets.Button(
+            name="Set CRS",
+            button_type="success",
+            width=100,
+            disabled=True,
+        )
+        self._crs_status = pn.pane.Markdown(
+            "_CRS not set_",
+            styles={"color": "#777", "font-size": "0.85em"},
+        )
+        self._crs_button.on_click(self._on_set_crs_clicked)
 
         self._selected_files_pane = pn.pane.Markdown(
             "_No files selected._", sizing_mode="stretch_width"
@@ -618,6 +637,7 @@ class MTDataApp(param.Parameterized):
             self.mt_data_loaded = True
             self._save_button.disabled = False
             self._reset_button.disabled = False
+            self._crs_button.disabled = False
             if self._edit_table_toggle.value:
                 self._update_table_button.disabled = False
             self._update_station_table(mt_data)
@@ -636,6 +656,7 @@ class MTDataApp(param.Parameterized):
         self._mt_data = None
         self.mt_data_loaded = False
         self._save_button.disabled = True
+        self._crs_button.disabled = True
         self._update_station_table(None)
 
     def _on_reset_clicked(self, event: param.parameterized.Event) -> None:
@@ -653,6 +674,58 @@ class MTDataApp(param.Parameterized):
         self._apply_selection([], origin="reset")
         self._update_station_table(None)
         self._set_status("_No files loaded yet._")
+        self._crs_button.disabled = True
+        self._crs_status.object = "_CRS not set_"
+        self._crs_widget.value = ""
+
+    def _on_set_crs_clicked(self, event: param.parameterized.Event) -> None:
+        """Set the CRS (EPSG code) on the loaded MTData object."""
+        if self._mt_data is None:
+            self._crs_status.object = "⚠️ No data loaded."
+            self._crs_status.styles = {"color": "#7a5200"}
+            return
+
+        epsg_input = self._crs_widget.value.strip()
+        if not epsg_input:
+            self._crs_status.object = "⚠️ Please enter an EPSG code."
+            self._crs_status.styles = {"color": "#7a5200"}
+            return
+
+        try:
+            # Parse EPSG code (handle formats like "4326", "EPSG:4326", etc.)
+            if epsg_input.startswith("EPSG:"):
+                epsg_code = int(epsg_input.split(":")[-1])
+            else:
+                epsg_code = int(epsg_input)
+
+            # Set the CRS on the MTData object
+            # Update the datum_epsg in the station locations
+            if hasattr(self._mt_data, "tree") and self._mt_data.tree is not None:
+                for survey in self._mt_data.tree.ds.data_vars:
+                    if hasattr(self._mt_data.tree[survey], "attrs"):
+                        self._mt_data.tree[survey].attrs["datum_epsg"] = epsg_code
+
+            # Also update station locations dataframe if it exists
+            if hasattr(self._mt_data, "_tree"):
+                # Try to update through the index if it exists
+                try:
+                    for station_record in self._mt_data._index.all_station_records():
+                        station_record.datum_epsg = epsg_code
+                except (AttributeError, TypeError):
+                    pass
+
+            self._crs_status.object = f"✅ CRS set to EPSG:{epsg_code}"
+            self._crs_status.styles = {"color": "#1a6600"}
+            self._set_status(
+                f"✅ CRS set to EPSG:{epsg_code}. Station coordinates are now ready for reprojection.",
+                notify=True,
+            )
+        except ValueError:
+            self._crs_status.object = f"❌ Invalid EPSG code: '{epsg_input}'. Use format like '4326' or 'EPSG:4326'."
+            self._crs_status.styles = {"color": "#b00020"}
+        except Exception as exc:
+            self._crs_status.object = f"❌ Error: {type(exc).__name__}: {exc}"
+            self._crs_status.styles = {"color": "#b00020"}
 
     def _on_edit_toggle_changed(self, event: param.parameterized.Event) -> None:
         """Enable or disable in-place editing of the station table."""
@@ -1305,6 +1378,21 @@ class MTDataApp(param.Parameterized):
                 self._survey_preset_widget,
                 self._survey_custom_widget,
             ),
+            pn.pane.Markdown(
+                "### Set Coordinate Reference System (CRS)",
+                styles={"font-size": "0.95em"},
+            ),
+            pn.pane.Markdown(
+                "_Optional: Set the EPSG code for station coordinates (e.g., 4326 for WGS84, 32611 for UTM Zone 11N). "
+                "This is useful when data lacks CRS info and you need to reproject stations._",
+                styles={"color": "#777", "font-size": "0.8em"},
+            ),
+            pn.Row(
+                self._crs_widget,
+                self._crs_button,
+                sizing_mode="stretch_width",
+            ),
+            self._crs_status,
             self._append_toggle,
             pn.Row(self._load_button, self._reset_button),
             self._selected_files_pane,

@@ -342,19 +342,27 @@ class PlotStations(BokehPlotBase):
         )
 
         plot_pane = pn.pane.Bokeh(sizing_mode="stretch_width")
+        error_pane = pn.pane.Markdown(sizing_mode="stretch_width")
 
         def _refresh(_event=None):
-            self.plot_title = w_title.value
-            self.bokeh_tile_provider = w_tile.value
-            self.plot_cx = w_plot_cx.value
-            self.plot_names = w_plot_names.value
-            self.marker = w_marker.value
-            self.marker_size = w_marker_size.value
-            self.marker_color = w_marker_color.value
-            # Reset cached pad so it is recomputed for new basemap projection
-            self.pad = None
-            fig = self.plot(show=False)
-            plot_pane.object = fig
+            try:
+                self.plot_title = w_title.value
+                self.bokeh_tile_provider = w_tile.value
+                self.plot_cx = w_plot_cx.value
+                self.plot_names = w_plot_names.value
+                self.marker = w_marker.value
+                self.marker_size = w_marker_size.value
+                self.marker_color = w_marker_color.value
+                # Reset cached pad so it is recomputed for new basemap projection
+                self.pad = None
+                fig = self.plot(show=False)
+                plot_pane.object = fig
+                error_pane.object = ""
+            except Exception as exc:
+                pass
+
+                error_pane.object = f"❌ Plot Error: `{type(exc).__name__}: {exc}`"
+                plot_pane.object = None
 
         refresh_btn.on_click(_refresh)
 
@@ -380,4 +388,4 @@ class PlotStations(BokehPlotBase):
             sizing_mode="fixed",
         )
 
-        return pn.Column(controls, plot_pane, sizing_mode="stretch_width")
+        return pn.Column(controls, error_pane, plot_pane, sizing_mode="stretch_width")
