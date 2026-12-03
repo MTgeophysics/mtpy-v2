@@ -2,9 +2,10 @@
 
 This module provides a standalone Panel application that allows users to select
 MT data files (transfer function files and/or an MTH5 file), load them into a
-unified :class:`~mtpy.core.mt_data.MTData` object, and optionally save the
-result back to an MTH5 file.  Once data is loaded the **Plots** tab exposes
-all Bokeh-backed plot methods from :class:`~mtpy.core.mt_data.MTData`.
+unified :class:`~mtpy.core.mt_data.MTData` object, and save the result to
+multiple formats including MTH5, ModEM, Occam2D, and SimPEG (2D/3D).  Once data
+is loaded the **Plots** tab exposes all Bokeh-backed plot methods from
+:class:`~mtpy.core.mt_data.MTData`.
 
 Supported transfer function file types
 ---------------------------------------
@@ -20,6 +21,14 @@ If an MTH5 file is selected, it is opened first via
 :class:`~mtpy.core.mt_collection.MTCollection` and its stations form the base
 of the :class:`~mtpy.core.mt_data.MTData`.  Any additional TF files are then
 merged in.
+
+Supported save formats
+----------------------
+- MTH5 (``.h5``)
+- ModEM (``.dat``)
+- Occam2D (``.dat``)
+- SimPEG 2D
+- SimPEG 3D
 
 Usage
 -----
@@ -397,15 +406,29 @@ class MTDataApp(param.Parameterized):
         self._edit_table_toggle.param.watch(self._on_edit_toggle_changed, "value")
         self._update_table_button.on_click(self._on_update_table_clicked)
 
-        # ── Save-to-MTH5 controls ─────────────────────────────────────────
+        # ── Save-to-multiple-formats controls ─────────────────────────────
+        self._save_format_widget = pn.widgets.Select(
+            name="Save Format",
+            options=[
+                "MTH5 (*.h5)",
+                "ModEM (*.dat)",
+                "Occam2D (*.dat)",
+                "SimPEG 2D",
+                "SimPEG 3D",
+            ],
+            value="MTH5 (*.h5)",
+            width=180,
+        )
+        self._save_format_widget.param.watch(self._on_save_format_changed, "value")
+
         self._save_filename_widget = pn.widgets.TextInput(
-            name="Output MTH5 filename",
+            name="Output filename",
             value=str(Path(self._file_selector.directory) / "mt_collection.h5"),
             placeholder="e.g. my_survey.h5",
             width=320,
         )
         self._save_button = pn.widgets.Button(
-            name="Save to MTH5",
+            name="Save",
             button_type="success",
             width=160,
             disabled=True,
@@ -1074,6 +1097,41 @@ class MTDataApp(param.Parameterized):
         self._update_station_map(self._mt_data)
         self._pre_edit_station_df = self._station_table.value.copy()
 
+    def _on_save_format_changed(self, event: param.parameterized.Event) -> None:
+        """Update filename extension based on selected save format."""
+        format_name = event.new
+        current = Path(self._save_filename_widget.value.strip() or "mt_collection.h5")
+        base_name = current.stem or "mt_collection"
+
+        # Determine the new extension and default filename
+        if "MTH5" in format_name:
+            extension = ".h5"
+            default_name = "mt_collection"
+        elif "ModEM" in format_name:
+            extension = ".dat"
+            default_name = "ModEM_data"
+        elif "Occam2D" in format_name:
+            extension = ".dat"
+            default_name = "Occam2DData"
+        elif "SimPEG 2D" in format_name:
+            extension = ".txt"
+            default_name = "simpeg_2d_data"
+        elif "SimPEG 3D" in format_name:
+            extension = ".txt"
+            default_name = "simpeg_3d_data"
+        else:
+            extension = ".h5"
+            default_name = "mt_collection"
+
+        new_path = (
+            Path(self._save_filename_widget.value.strip()).parent
+            / f"{base_name}{extension}"
+        )
+        self._save_filename_widget.value = str(new_path)
+
+        # Update the button label to reflect the format
+        self._save_button.name = f"Save to {format_name.split('(')[0].strip()}"
+
     def _on_save_directory_changed(self, event: param.parameterized.Event) -> None:
         """Point the output path at the browsed folder, keeping the file name."""
         current = Path(self._save_filename_widget.value.strip() or "mt_collection.h5")
@@ -1081,23 +1139,31 @@ class MTDataApp(param.Parameterized):
         self._save_filename_widget.value = str(Path(event.new) / name)
 
     def _on_save_clicked(self, event: param.parameterized.Event) -> None:
-        """Save current MTData to an MTH5 file."""
+        """Save current MTData to the selected format."""
         if self._mt_data is None:
             self._set_status("⚠️ No data to save.", warning=True)
             return
 
         output_path = Path(self._save_filename_widget.value.strip())
-        if not output_path.suffix:
-            output_path = output_path.with_suffix(".h5")
+        save_format = self._save_format_widget.value
 
         self._save_button.disabled = True
         self._set_status(f"⏳ Saving to `{output_path}`…")
 
         try:
-            mc = MTCollection()
-            mc.open_collection(filename=output_path, mode="w")
-            mc.from_mt_data(self._mt_data)
-            mc.close_collection()
+            if "MTH5" in save_format:
+                self._save_to_mth5(output_path)
+            elif "ModEM" in save_format:
+                self._save_to_modem(output_path)
+            elif "Occam2D" in save_format:
+                self._save_to_occam2d(output_path)
+            elif "SimPEG 2D" in save_format:
+                self._save_to_simpeg_2d(output_path)
+            elif "SimPEG 3D" in save_format:
+                self._save_to_simpeg_3d(output_path)
+            else:
+                raise ValueError(f"Unknown save format: {save_format}")
+
             self._set_status(
                 f"✅ Saved **{len(self._mt_data.station_paths)}** station(s) "
                 f"to `{output_path}`.",
@@ -1109,8 +1175,46 @@ class MTDataApp(param.Parameterized):
                 error=True,
                 notify=True,
             )
+            import traceback
+
+            traceback.print_exc()
         finally:
             self._save_button.disabled = False
+
+    def _save_to_mth5(self, output_path: Path) -> None:
+        """Save to MTH5 format."""
+        if not output_path.suffix:
+            output_path = output_path.with_suffix(".h5")
+        mc = MTCollection()
+        mc.open_collection(filename=output_path, mode="w")
+        mc.from_mt_data(self._mt_data)
+        mc.close_collection()
+
+    def _save_to_modem(self, output_path: Path) -> None:
+        """Save to ModEM format."""
+        if not output_path.suffix:
+            output_path = output_path.with_suffix(".dat")
+        self._mt_data.to_modem(data_filename=str(output_path))
+
+    def _save_to_occam2d(self, output_path: Path) -> None:
+        """Save to Occam2D format."""
+        if not output_path.suffix:
+            output_path = output_path.with_suffix(".dat")
+        self._mt_data.to_occam2d(data_filename=str(output_path))
+
+    def _save_to_simpeg_2d(self, output_path: Path) -> None:
+        """Save to SimPEG 2D format."""
+        if not output_path.suffix:
+            output_path = output_path.with_suffix(".txt")
+        simpeg_2d = self._mt_data.to_simpeg_2d()
+        simpeg_2d.write_data_file(str(output_path))
+
+    def _save_to_simpeg_3d(self, output_path: Path) -> None:
+        """Save to SimPEG 3D format."""
+        if not output_path.suffix:
+            output_path = output_path.with_suffix(".txt")
+        simpeg_3d = self._mt_data.to_simpeg_3d()
+        simpeg_3d.write_data_file(str(output_path))
 
     # ── Plot callbacks ────────────────────────────────────────────────────
 
@@ -1484,6 +1588,7 @@ class MTDataApp(param.Parameterized):
             self._crs_status,
             pn.layout.Divider(),
             pn.pane.Markdown("### Save"),
+            self._save_format_widget,
             self._save_filename_widget,
             self._save_button,
             sizing_mode="stretch_width",
