@@ -93,6 +93,75 @@ def test_load_with_no_selection_shows_warning():
 
 
 @pytest.mark.plotting
+@pytest.mark.parametrize(
+    ("datum_crs", "expected"),
+    [
+        (None, "_MTData datum CRS not set_"),
+        ("EPSG:4326", "✅ MTData datum CRS set to EPSG:4326"),
+        ("custom CRS", "✅ MTData datum CRS set to custom CRS"),
+    ],
+)
+def test_load_updates_datum_crs_status(datum_crs, expected):
+    app = _make_app()
+    data = MTData()
+    if datum_crs is not None:
+        data.datum_crs = datum_crs
+    app._crs_status.object = "stale status"
+
+    with patch.object(app, "_begin_load", return_value=["station.edi"]), patch.object(
+        app, "_load_files", return_value=data
+    ):
+        app._on_load_clicked(None)
+
+    assert app.mt_data_loaded
+    assert app._crs_status.object == expected
+
+
+@pytest.mark.plotting
+def test_append_reports_merged_data_datum_crs():
+    app = _make_app()
+    app._mt_data = MTData(datum_crs="EPSG:4326")
+    app._append_toggle.value = True
+    new_data = MTData(datum_crs="EPSG:4269")
+
+    with patch.object(app, "_begin_load", return_value=["station.edi"]), patch.object(
+        app, "_load_files", return_value=new_data
+    ):
+        app._on_load_clicked(None)
+
+    assert app.mt_data_loaded
+    assert app._crs_status.object == "✅ MTData datum CRS set to EPSG:4326"
+
+
+@pytest.mark.plotting
+def test_set_crs_persists_in_status_after_append():
+    app = _make_app()
+    app._mt_data = MTData()
+    app._crs_widget.value = "4326"
+    app._on_set_crs_clicked(None)
+    app._append_toggle.value = True
+
+    with patch.object(app, "_begin_load", return_value=["station.edi"]), patch.object(
+        app, "_load_files", return_value=MTData()
+    ):
+        app._on_load_clicked(None)
+
+    assert app.mt_data_loaded
+    assert app._crs_status.object == "✅ MTData datum CRS set to EPSG:4326"
+
+
+@pytest.mark.plotting
+def test_failed_load_clears_previous_datum_crs_status():
+    app = _make_app()
+    app._crs_status.object = "✅ MTData datum CRS set to EPSG:4326"
+    app._file_selector.value = ["example.py"]
+    app._on_load_clicked(None)
+
+    assert app.mt_data is None
+    assert app._crs_status.object == "_MTData datum CRS not set_"
+
+
+@pytest.mark.plotting
 def test_save_button_disabled_before_load():
     """Save button should be disabled before any data is loaded."""
     app = _make_app()

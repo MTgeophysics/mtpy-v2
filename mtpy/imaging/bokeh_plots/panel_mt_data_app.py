@@ -349,7 +349,7 @@ class MTDataApp(param.Parameterized):
             disabled=True,
         )
         self._crs_status = pn.pane.Markdown(
-            "_CRS not set_",
+            "_MTData datum CRS not set_",
             styles={"color": "#777", "font-size": "0.85em"},
         )
         self._crs_button.on_click(self._on_set_crs_clicked)
@@ -638,6 +638,7 @@ class MTDataApp(param.Parameterized):
             self._save_button.disabled = False
             self._reset_button.disabled = False
             self._crs_button.disabled = False
+            self._update_crs_status()
             if self._edit_table_toggle.value:
                 self._update_table_button.disabled = False
             self._update_station_table(mt_data)
@@ -657,7 +658,22 @@ class MTDataApp(param.Parameterized):
         self.mt_data_loaded = False
         self._save_button.disabled = True
         self._crs_button.disabled = True
+        self._update_crs_status()
         self._update_station_table(None)
+
+    def _update_crs_status(self) -> None:
+        """Show the datum CRS stored on the current MTData object."""
+        crs = self._mt_data.datum_crs if self._mt_data is not None else None
+        if crs is None or (
+            isinstance(crs, str) and crs.strip().lower() in ("", "none", "null")
+        ):
+            self._crs_status.object = "_MTData datum CRS not set_"
+            self._crs_status.styles = {"color": "#777", "font-size": "0.85em"}
+        else:
+            epsg = self._mt_data.datum_epsg
+            crs_label = f"EPSG:{epsg}" if epsg is not None else str(crs)
+            self._crs_status.object = f"✅ MTData datum CRS set to {crs_label}"
+            self._crs_status.styles = {"color": "#1a6600", "font-size": "0.85em"}
 
     def _on_reset_clicked(self, event: param.parameterized.Event) -> None:
         """Clear all loaded data and reset the app to its initial state."""
@@ -675,7 +691,7 @@ class MTDataApp(param.Parameterized):
         self._update_station_table(None)
         self._set_status("_No files loaded yet._")
         self._crs_button.disabled = True
-        self._crs_status.object = "_CRS not set_"
+        self._update_crs_status()
         self._crs_widget.value = ""
 
     def _on_set_crs_clicked(self, event: param.parameterized.Event) -> None:
@@ -699,6 +715,7 @@ class MTDataApp(param.Parameterized):
                 epsg_code = int(epsg_input)
 
             # Set the CRS on the MTData object
+            self._mt_data.datum_epsg = epsg_code
             # Update the datum_epsg in the station locations
             if hasattr(self._mt_data, "tree") and self._mt_data.tree is not None:
                 for survey in self._mt_data.tree.ds.data_vars:
@@ -1378,6 +1395,11 @@ class MTDataApp(param.Parameterized):
                 self._survey_preset_widget,
                 self._survey_custom_widget,
             ),
+            self._append_toggle,
+            pn.Row(self._load_button, self._reset_button),
+            self._selected_files_pane,
+            self._status,
+            pn.layout.Divider(),
             pn.pane.Markdown(
                 "### Set Coordinate Reference System (CRS)",
                 styles={"font-size": "0.95em"},
@@ -1393,11 +1415,6 @@ class MTDataApp(param.Parameterized):
                 sizing_mode="stretch_width",
             ),
             self._crs_status,
-            self._append_toggle,
-            pn.Row(self._load_button, self._reset_button),
-            self._selected_files_pane,
-            self._status,
-            pn.layout.Divider(),
             pn.pane.Markdown("### Save"),
             self._save_filename_widget,
             self._save_button,
