@@ -695,20 +695,28 @@ class PlotPhaseTensor(BokehPlotBase):
         color_max_widget.param.watch(_refresh, "value")
 
         title = self.plot_title if self.plot_title else (self.station or "Phase Tensor")
-        controls = pn.Row(
-            pn.Column(
-                pn.pane.Markdown("**Color By**"),
-                colorby_widget,
-                pn.Row(color_min_widget, color_max_widget),
+        controls = pn.Card(
+            pn.Row(
+                pn.Column(
+                    pn.pane.Markdown("**Color By**"),
+                    colorby_widget,
+                    pn.Row(color_min_widget, color_max_widget),
+                    width=260,
+                ),
+                pn.Column(pn.pane.Markdown("**Palette**"), palette_widget, width=220),
+                pn.Column(
+                    pn.pane.Markdown("**Marker Size**"), marker_size_widget, width=220
+                ),
             ),
-            pn.Column(pn.pane.Markdown("**Palette**"), palette_widget),
-            pn.Column(pn.pane.Markdown("**Marker Size**"), marker_size_widget),
+            limit_status,
+            title="Plot options",
+            collapsed=False,
+            width=840,
         )
 
         return pn.Column(
             pn.pane.Markdown(f"## {title}"),
             controls,
-            limit_status,
             bokeh_pane,
             sizing_mode=sizing_mode,
         )

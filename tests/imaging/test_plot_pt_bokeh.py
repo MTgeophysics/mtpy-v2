@@ -236,6 +236,27 @@ class TestPlotPhaseTensorPanel:
 
         assert isinstance(panel_obj, pn.Column)
 
+    def test_plot_options_card_contains_all_controls(
+        self, bokeh_plot_pt_class, pt_object
+    ):
+        import panel as pn
+
+        plotter = bokeh_plot_pt_class(pt_object, station="TEST01", show_plot=False)
+        panel_obj = plotter.panel()
+        card = next(
+            card for card in panel_obj.select(pn.Card) if card.title == "Plot options"
+        )
+
+        assert not card.collapsed
+        assert {
+            "Phase Tensor Color By",
+            "Ellipse Min",
+            "Ellipse Max",
+            "Ellipse Palette",
+            "Marker Size",
+        } <= {widget.name for widget in card.select(pn.widgets.Widget)}
+        assert card.width >= sum(column.width for column in card[0]) + 40
+
     def test_panel_exposes_colorby_and_palette_controls(
         self, bokeh_plot_pt_class, pt_object
     ):
