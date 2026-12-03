@@ -1415,6 +1415,7 @@ class MTDataApp(param.Parameterized):
                 sizing_mode="stretch_width",
             ),
             self._crs_status,
+            pn.layout.Divider(),
             pn.pane.Markdown("### Save"),
             self._save_filename_widget,
             self._save_button,

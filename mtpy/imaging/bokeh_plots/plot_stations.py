@@ -389,6 +389,7 @@ class PlotStations(BokehPlotBase):
             ),
             title="Plot options",
             collapsed=False,
+            width=640,
         )
 
         return pn.Column(controls, error_pane, plot_pane, sizing_mode="stretch_width")

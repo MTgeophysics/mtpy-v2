@@ -9,6 +9,7 @@ from mt_metadata import TF_EDI_CGG
 from mtpy import MT
 from mtpy.core import MTData
 
+
 pytestmark = pytest.mark.plotting
 
 
@@ -433,21 +434,23 @@ class TestPlotStrikeBokehPanel:
 
         plotter = bokeh_plot_strike_class(mt_data_tree, show_plot=False)
         panel_obj = plotter.panel()
+        controls = panel_obj[0]
+        assert isinstance(controls, pn.Card)
+        assert controls.collapsible
+        assert not controls.collapsed
 
-        select_names = {
-            w.name for w in self._find_widgets(panel_obj, pn.widgets.Select)
-        }
+        select_names = {w.name for w in self._find_widgets(controls, pn.widgets.Select)}
         text_input_names = {
-            w.name for w in self._find_widgets(panel_obj, pn.widgets.TextInput)
+            w.name for w in self._find_widgets(controls, pn.widgets.TextInput)
         }
         checkbox_names = {
-            w.name for w in self._find_widgets(panel_obj, pn.widgets.Checkbox)
+            w.name for w in self._find_widgets(controls, pn.widgets.Checkbox)
         }
         color_picker_names = {
-            w.name for w in self._find_widgets(panel_obj, pn.widgets.ColorPicker)
+            w.name for w in self._find_widgets(controls, pn.widgets.ColorPicker)
         }
         check_button_names = {
-            w.name for w in self._find_widgets(panel_obj, pn.widgets.CheckButtonGroup)
+            w.name for w in self._find_widgets(controls, pn.widgets.CheckButtonGroup)
         }
 
         assert "Plot Mode" in select_names
@@ -458,12 +461,16 @@ class TestPlotStrikeBokehPanel:
         assert "Phase Tensor Color" in color_picker_names
         assert "Tipper Color" in color_picker_names
 
-    def test_panel_refresh_updates_parameters(
-        self, bokeh_plot_strike_class, mt_data_tree
+    def test_panel_options_update_without_refresh(
+        self, bokeh_plot_strike_class, mt_data_tree, monkeypatch
     ):
         import panel as pn
 
         plotter = bokeh_plot_strike_class(mt_data_tree, show_plot=False)
+        rotations = []
+        monkeypatch.setattr(
+            mt_data_tree, "rotate", lambda value, inplace=True: rotations.append(value)
+        )
         panel_obj = plotter.panel()
 
         mode_widget = [
@@ -501,23 +508,31 @@ class TestPlotStrikeBokehPanel:
             for w in self._find_widgets(panel_obj, pn.widgets.ColorPicker)
             if w.name == "Tipper Color"
         ][0]
-        refresh_btn = [
-            w
+        assert not any(
+            "Refresh" in (w.name or "")
             for w in self._find_widgets(panel_obj, pn.widgets.Button)
-            if "Refresh" in (w.name or "")
-        ][0]
-
-        mode_widget.value = "By Period"
+        )
+        assert rotations == []
+        old_layout = panel_obj[-1].object
         rotation_widget.value = "15.0"
-        estimates_widget.value = ["Invariant", "Tipper"]
-        dynamic_color_widget.value = False
-        inv_color_widget.value = "#ff0000"
-        pt_color_widget.value = "#0000ff"
-        tip_color_widget.value = "#00ff00"
+        assert rotations == [15.0]
+        assert panel_obj[-1].object is not old_layout
+        for widget, value in (
+            (estimates_widget, ["Invariant", "Tipper"]),
+            (dynamic_color_widget, False),
+            (inv_color_widget, "#ff0000"),
+            (pt_color_widget, "#0000ff"),
+            (tip_color_widget, "#00ff00"),
+        ):
+            previous = panel_obj[-1].object
+            widget.value = value
+            assert panel_obj[-1].object is not previous
+        assert rotations == [15.0]
+        rotation_widget.value = "30.0"
+        assert rotations == [15.0, 15.0]
+        mode_widget.value = "By Period"
 
-        refresh_btn.clicks = refresh_btn.clicks + 1
-
-        assert plotter.rotation_angle == pytest.approx(15.0)
+        assert plotter.rotation_angle == pytest.approx(30.0)
         assert plotter.plot_type == 1
         assert plotter.plot_invariant is True
         assert plotter.plot_pt is False
@@ -526,6 +541,117 @@ class TestPlotStrikeBokehPanel:
         assert plotter.color_inv == pytest.approx((1.0, 0.0, 0.0))
         assert plotter.color_pt == pytest.approx((0.0, 0.0, 1.0))
         assert plotter.color_tip == pytest.approx((0.0, 1.0, 0.0))
+        assert panel_obj[-1].object is plotter.layout
+        assert all(key.startswith(("invariant_", "tipper_")) for key in plotter.figures)
+
+    def test_programmatic_options_redraw_and_sync_widgets(
+        self, bokeh_plot_strike_class, mt_data_tree
+    ):
+        import panel as pn
+
+        plotter = bokeh_plot_strike_class(mt_data_tree, show_plot=False)
+        panel_obj = plotter.panel()
+        old_layout = panel_obj[-1].object
+        plotter.plot_pt = False
+
+        estimates = self._find_widgets(panel_obj, pn.widgets.CheckButtonGroup)[0]
+        assert "Phase Tensor" not in estimates.value
+        assert panel_obj[-1].object is not old_layout
+        assert "pt" not in plotter.figures
+
+        plotter.color_inv = (0.7, 0.2, 0.3)
+        inv_color = next(
+            widget
+            for widget in self._find_widgets(panel_obj, pn.widgets.ColorPicker)
+            if widget.name == "Invariant Color"
+        )
+        assert inv_color.value == "#b2334c"
+        assert plotter.color_inv == (0.7, 0.2, 0.3)
+
+        plotter.plot_type = 1
+        mode = self._find_widgets(panel_obj, pn.widgets.Select)[0]
+        assert mode.value == "By Period"
+        assert all("_" in key for key in plotter.figures)
+
+    @pytest.mark.parametrize("mode", ["All Periods", "By Period"])
+    def test_empty_estimates_warn_and_recover(
+        self, bokeh_plot_strike_class, mt_data_tree, mode
+    ):
+        import panel as pn
+
+        plotter = bokeh_plot_strike_class(mt_data_tree, show_plot=False)
+        panel_obj = plotter.panel()
+        estimates = self._find_widgets(panel_obj, pn.widgets.CheckButtonGroup)[0]
+        if mode == "By Period":
+            self._find_widgets(panel_obj, pn.widgets.Select)[0].value = mode
+        estimates.value = []
+        assert "No strike plots available" in panel_obj[-2].object
+
+        estimates.value = ["Invariant"]
+        assert "rendered" in panel_obj[-2].object
+        assert plotter.figures
+
+    def test_rotation_changes_are_absolute(self, bokeh_plot_strike_class, mt_data_tree):
+        import panel as pn
+
+        expected = mt_data_tree.copy()
+        expected.rotate(30, inplace=True)
+        plotter = bokeh_plot_strike_class(mt_data_tree, show_plot=False)
+        panel_obj = plotter.panel()
+        rotation = self._find_widgets(panel_obj, pn.widgets.TextInput)[0]
+        rotation.value = "15"
+        rotation.value = "30"
+
+        path = mt_data_tree.station_paths[0]
+        actual_tf = mt_data_tree.get_station(path)["transfer_function"].values
+        expected_tf = expected.get_station(path)["transfer_function"].values
+        np.testing.assert_allclose(actual_tf, expected_tf, equal_nan=True)
+
+    def test_invalid_rotation_keeps_data_and_recovers(
+        self, bokeh_plot_strike_class, mt_data_tree, monkeypatch
+    ):
+        import panel as pn
+
+        plotter = bokeh_plot_strike_class(mt_data_tree, show_plot=False)
+        rotations = []
+        monkeypatch.setattr(
+            mt_data_tree, "rotate", lambda value, inplace=True: rotations.append(value)
+        )
+        panel_obj = plotter.panel()
+        rotation = self._find_widgets(panel_obj, pn.widgets.TextInput)[0]
+        original_layout = panel_obj[-1].object
+
+        rotation.value = "not a number"
+        assert "must be a number" in panel_obj[-2].object
+        assert rotations == []
+        assert panel_obj[-1].object is original_layout
+
+        rotation.value = "0.0"
+        assert "rendered" in panel_obj[-2].object
+        assert rotations == []
+
+    def test_plot_error_is_shown_and_next_change_recovers(
+        self, bokeh_plot_strike_class, mt_data_tree, monkeypatch
+    ):
+        import panel as pn
+
+        plotter = bokeh_plot_strike_class(mt_data_tree, show_plot=False)
+        panel_obj = plotter.panel()
+        dynamic = self._find_widgets(panel_obj, pn.widgets.Checkbox)[0]
+        original_plot = plotter.plot
+
+        def fail_plot(*args, **kwargs):
+            raise ValueError("plot failed")
+
+        monkeypatch.setattr(plotter, "plot", fail_plot)
+        dynamic.value = False
+        assert "plot failed" in panel_obj[-2].object
+        assert panel_obj[-1].object is None
+
+        monkeypatch.setattr(plotter, "plot", original_plot)
+        dynamic.value = True
+        assert "rendered" in panel_obj[-2].object
+        assert panel_obj[-1].object is plotter.layout
 
     def test_servable_returns_viewable(self, bokeh_plot_strike_class, mt_data_tree):
         plotter = bokeh_plot_strike_class(mt_data_tree, show_plot=False)

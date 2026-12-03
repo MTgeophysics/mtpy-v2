@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import param
 from bokeh.io import show as bokeh_show
 from bokeh.layouts import column as bokeh_column
 from bokeh.layouts import gridplot
@@ -19,7 +20,7 @@ from mtpy.core import Tipper
 from mtpy.imaging.mtplot_tools import PlotBase
 
 
-class PlotStrike(PlotBase):
+class PlotStrike(PlotBase, param.Parameterized):
     """Bokeh rose-diagram plotter for MT strike angles.
 
     Mimics :class:`mtpy.imaging.plot_strike.PlotStrike` but produces
@@ -46,11 +47,23 @@ class PlotStrike(PlotBase):
         by the last call to :meth:`plot`.
     """
 
+    plot_type = param.Integer(default=2)
+    plot_invariant = param.Boolean(default=True)
+    plot_pt = param.Boolean(default=True)
+    # PlotSettings initializes this attribute to the string "n".
+    plot_tipper = param.Parameter(default=True)
+    color = param.Boolean(default=True)
+    color_inv = param.Parameter(default=(0.7, 0, 0.2))
+    color_pt = param.Parameter(default=(0.2, 0, 0.7))
+    color_tip = param.Parameter(default=(0.2, 0.65, 0.2))
+    rotation_angle = param.Number(default=0)
+
     def __init__(self, mt_data, **kwargs):
-        self._rotation_angle = 0
         self.mt_data = mt_data
 
-        super().__init__(**kwargs)
+        # PlotBase's inheritance chain does not initialize Parameterized.
+        param.Parameterized.__init__(self)
+        super().__init__()
 
         # ---- plot-control attributes (mirror matplotlib version) ----
         self.plot_range = "data"
@@ -93,6 +106,7 @@ class PlotStrike(PlotBase):
         self.fig = None
         self.figures = {}
 
+        self.param.watch(self._on_rotation_changed, "rotation_angle")
         for key, value in kwargs.items():
             setattr(self, key, value)
 
@@ -103,20 +117,14 @@ class PlotStrike(PlotBase):
     # Properties
     # ------------------------------------------------------------------
 
-    @property
-    def rotation_angle(self):
-        """Rotation angle applied to all MT data."""
-        return self._rotation_angle
-
-    @rotation_angle.setter
-    def rotation_angle(self, value):
-        """Rotate all stations and rebuild the strike DataFrame."""
+    def _on_rotation_changed(self, event):
+        """Apply the change in rotation and rebuild the strike DataFrame."""
+        delta = event.new - event.old
         if hasattr(self.mt_data, "rotate") and hasattr(self.mt_data, "get_station"):
-            self.mt_data.rotate(value, inplace=True)
+            self.mt_data.rotate(delta, inplace=True)
         else:
             for mt in self._iter_mt_objects():
-                mt.rotation_angle = value
-        self._rotation_angle = value
+                mt.rotation_angle = delta
         self.make_strike_df()
 
     # ------------------------------------------------------------------
@@ -758,7 +766,7 @@ class PlotStrike(PlotBase):
         return self._plot_all_periods(show=show)
 
     def panel(self):
-        """Return a Panel app with controls for strike plotting options."""
+        """Return a Panel app whose controls automatically update the plot."""
         try:
             import panel as pn
         except ImportError as error:  # pragma: no cover
@@ -819,40 +827,85 @@ class PlotStrike(PlotBase):
             width=180,
         )
 
-        refresh_btn = pn.widgets.Button(
-            name="Refresh",
-            button_type="success",
-            width=120,
-        )
-
         status = pn.pane.Markdown(
-            "_Adjust controls and click **Refresh** to update the strike plot._",
+            "_Adjust controls to update the strike plot._",
             styles={"color": "#555"},
         )
         plot_pane = pn.pane.Bokeh(sizing_mode="stretch_width")
+        syncing_widgets = False
 
-        def _refresh(_event=None):
+        def _update_rotation(event):
+            if syncing_widgets:
+                return
             try:
-                self.rotation_angle = float(w_rotation.value)
+                value = float(event.new)
+                if not np.isfinite(value):
+                    raise ValueError("Rotation Angle must be finite.")
             except (TypeError, ValueError):
-                status.object = "⚠️ Rotation Angle must be a number."
+                status.object = "⚠️ Rotation Angle must be a number and finite."
                 status.styles = {"color": "#7a5200"}
                 return
             try:
-                self.plot_type = mode_options.get(w_mode.value, 2)
-                if self.plot_type == 2:
-                    self.plot_orientation = "h"
+                if value == self.rotation_angle:
+                    _refresh()
                 else:
-                    self.plot_orientation = "v"
-                selected = set(w_estimates.value)
+                    self.rotation_angle = value
+            except Exception as exc:
+                self.logger.exception("Failed to rotate strike data")
+                status.object = f"❌ Rotation Error: `{type(exc).__name__}: {exc}`"
+                status.styles = {"color": "#b00020"}
+
+        def _update_estimates(event):
+            if syncing_widgets:
+                return
+            selected = set(event.new)
+            with param.parameterized.batch_call_watchers(self):
                 self.plot_invariant = "Invariant" in selected
                 self.plot_pt = "Phase Tensor" in selected
                 self.plot_tipper = "Tipper" in selected
 
-                self.color = bool(w_use_dynamic_colors.value)
-                self.color_inv = self._hex_to_rgb(w_color_inv.value)
-                self.color_pt = self._hex_to_rgb(w_color_pt.value)
-                self.color_tip = self._hex_to_rgb(w_color_tip.value)
+        def _refresh(*events):
+            nonlocal syncing_widgets
+            try:
+                syncing_widgets = True
+                try:
+                    if not events or any(event.name == "plot_type" for event in events):
+                        self.plot_orientation = "h" if self.plot_type == 2 else "v"
+                        mode = "By Period" if self.plot_type == 1 else "All Periods"
+                        if w_mode.value != mode:
+                            w_mode.value = mode
+
+                    if any(
+                        event.name in ("plot_invariant", "plot_pt", "plot_tipper")
+                        for event in events
+                    ):
+                        selected = [
+                            label
+                            for label, enabled in (
+                                ("Invariant", self.plot_invariant),
+                                ("Phase Tensor", self.plot_pt),
+                                ("Tipper", self.plot_tipper),
+                            )
+                            if enabled
+                        ]
+                        if w_estimates.value != selected:
+                            w_estimates.value = selected
+
+                    for name, widget in (
+                        ("color_inv", w_color_inv),
+                        ("color_pt", w_color_pt),
+                        ("color_tip", w_color_tip),
+                    ):
+                        if any(event.name == name for event in events):
+                            value = self._rgb_to_hex(getattr(self, name))
+                            if widget.value != value:
+                                widget.value = value
+                    if any(event.name == "rotation_angle" for event in events):
+                        value = str(float(self.rotation_angle))
+                        if w_rotation.value != value:
+                            w_rotation.value = value
+                finally:
+                    syncing_widgets = False
 
                 layout = self.plot(show=False)
                 plot_pane.object = layout
@@ -866,30 +919,69 @@ class PlotStrike(PlotBase):
                     status.object = "✅ Strike plot rendered."
                     status.styles = {"color": "#1a6600"}
             except Exception as exc:
+                self.logger.exception("Failed to render strike plot")
                 status.object = f"❌ Plot Error: `{type(exc).__name__}: {exc}`"
                 status.styles = {"color": "#b00020"}
                 plot_pane.object = None
 
-        refresh_btn.on_click(_refresh)
+        def _update_mode(event):
+            if not syncing_widgets:
+                self.plot_type = mode_options[event.new]
+
+        def _update_color(event, name):
+            if not syncing_widgets:
+                setattr(self, name, self._hex_to_rgb(event.new))
+
+        w_mode.param.watch(_update_mode, "value")
+        w_estimates.param.watch(_update_estimates, "value")
+        w_use_dynamic_colors.link(self, value="color", bidirectional=True)
+        w_rotation.param.watch(_update_rotation, "value")
+        for name, widget in (
+            ("color_inv", w_color_inv),
+            ("color_pt", w_color_pt),
+            ("color_tip", w_color_tip),
+        ):
+            widget.param.watch(
+                lambda event, name=name: _update_color(event, name),
+                "value",
+            )
+        self.param.watch(
+            _refresh,
+            [
+                "plot_type",
+                "plot_invariant",
+                "plot_pt",
+                "plot_tipper",
+                "color",
+                "color_inv",
+                "color_pt",
+                "color_tip",
+                "rotation_angle",
+            ],
+        )
         _refresh()
 
-        controls = pn.Row(
-            pn.Column(
-                w_rotation,
-                w_mode,
-                w_estimates,
-                w_use_dynamic_colors,
-                width=320,
-                margin=(0, 20, 0, 0),
+        controls = pn.Card(
+            pn.Row(
+                pn.Column(
+                    w_rotation,
+                    w_mode,
+                    w_estimates,
+                    w_use_dynamic_colors,
+                    width=320,
+                    margin=(0, 20, 0, 0),
+                ),
+                pn.Column(
+                    w_color_inv,
+                    w_color_pt,
+                    w_color_tip,
+                    width=220,
+                ),
+                sizing_mode="fixed",
             ),
-            pn.Column(
-                w_color_inv,
-                w_color_pt,
-                w_color_tip,
-                refresh_btn,
-                width=220,
-            ),
-            sizing_mode="fixed",
+            title="Plot options",
+            collapsed=False,
+            width=640,
         )
 
         return pn.Column(controls, status, plot_pane, sizing_mode="stretch_width")
