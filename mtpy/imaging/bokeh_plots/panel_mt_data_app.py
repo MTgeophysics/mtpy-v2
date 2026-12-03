@@ -46,6 +46,10 @@ Watching for data-ready events in a downstream panel::
     ...     if event.new:
     ...         print("MTData ready:", app.mt_data)
     >>> app.param.watch(on_data_loaded, "mt_data_loaded")
+
+The Bokeh strike plot reuses its calculated data when the same stations and
+transfer functions are plotted again. Loading, editing, changing the station
+selection, or rotating invalidates the cached result.
 """
 
 from __future__ import annotations
@@ -68,6 +72,7 @@ from mtpy.core.mt_data import MTData
 from mtpy.imaging.bokeh_plots.file_browser import FileBrowser
 from mtpy.imaging.bokeh_plots.panel_mt_response_editor_tab import MTResponseEditorTab
 from mtpy.imaging.bokeh_plots.panel_simpeg1d_app import Simpeg1DPanelApp
+from mtpy.imaging.bokeh_plots.plot_strike import PlotStrike as BokehPlotStrike
 
 
 pn.extension("tabulator", notifications=True)
@@ -269,6 +274,7 @@ class MTDataApp(param.Parameterized):
         self._pre_edit_station_df = None  # snapshot taken when editing is enabled
         self._selected_station_paths: list[str] = []
         self._mt_data_subset = None
+        self._strike_cache = None
 
         # ── File type filter ──────────────────────────────────────────────
         self._file_pattern_widget = pn.widgets.Select(
@@ -456,6 +462,10 @@ class MTDataApp(param.Parameterized):
             name="Selected stations only", value=True
         )
         self._suspend_auto_plot = False
+        self._plot_selected_only_widget.param.watch(
+            self._invalidate_strike_cache, "value"
+        )
+        self.param.watch(self._invalidate_strike_cache, "selected_station_paths")
         # Re-render whenever any plot input (type, station, backend, selection)
         # changes; the Generate button remains as a manual refresh.
         pn.bind(
@@ -496,6 +506,7 @@ class MTDataApp(param.Parameterized):
 
     def _on_editor_station_saved(self, station_key: str) -> None:
         """Refresh the station table after the TF editor replaces a station."""
+        self._invalidate_strike_cache()
         if self._mt_data is not None:
             self._update_station_table(self._mt_data)
 
@@ -623,6 +634,7 @@ class MTDataApp(param.Parameterized):
 
     def _complete_load(self, new_data: MTData) -> None:
         """Install freshly loaded data and refresh every dependent view."""
+        self._invalidate_strike_cache()
         try:
             if self._append_toggle.value and self._mt_data is not None:
                 self._mt_data += new_data
@@ -651,6 +663,7 @@ class MTDataApp(param.Parameterized):
             self._fail_load(exc)
 
     def _fail_load(self, exc: Exception) -> None:
+        self._invalidate_strike_cache()
         self._set_status(
             f"❌ Error: `{type(exc).__name__}: {exc}`", error=True, notify=True
         )
@@ -677,6 +690,7 @@ class MTDataApp(param.Parameterized):
 
     def _on_reset_clicked(self, event: param.parameterized.Event) -> None:
         """Clear all loaded data and reset the app to its initial state."""
+        self._invalidate_strike_cache()
         self._mt_data = None
         self._modeling_app.set_mt_data(None)
         self._tf_editor_app.set_mt_data(None)
@@ -1004,6 +1018,7 @@ class MTDataApp(param.Parameterized):
         if df is None or df.empty:
             return
 
+        self._invalidate_strike_cache()
         # Fall back to current df as the reference if no snapshot exists
         original_df = (
             self._pre_edit_station_df
@@ -1169,6 +1184,27 @@ class MTDataApp(param.Parameterized):
             return self._mt_data.get_subset(paths)
         return self._mt_data
 
+    def _invalidate_strike_cache(self, *events: Any) -> None:
+        self._strike_cache = None
+
+    def _cached_strike_data(self, paths: tuple[str, ...]) -> pd.DataFrame | None:
+        if self._strike_cache is None:
+            return None
+        data, cached_paths, snapshots, plotter, strike_df = self._strike_cache
+        if (
+            data is not self._mt_data
+            or paths != cached_paths
+            or plotter.strike_df is not strike_df
+            or plotter.rotation_angle != 0
+            or any(
+                not self._mt_data.get_station(path).identical(snapshot)
+                for path, snapshot in zip(paths, snapshots)
+            )
+        ):
+            self._invalidate_strike_cache()
+            return None
+        return strike_df
+
     def _on_generate_plot_clicked(self, event: param.parameterized.Event) -> None:
         """Call the selected MTData plot method and render the result."""
         if self._mt_data is None:
@@ -1191,6 +1227,17 @@ class MTDataApp(param.Parameterized):
 
         try:
             backend = self._plot_backend_widget.value
+            strike_paths = None
+            cached_strike_df = None
+            if method_name == "plot_strike" and backend == "bokeh":
+                if (
+                    self._plot_selected_only_widget.value
+                    and self._selected_station_paths
+                ):
+                    strike_paths = tuple(self._selected_station_paths)
+                else:
+                    strike_paths = tuple(self._mt_data._iter_station_paths())
+                cached_strike_df = self._cached_strike_data(strike_paths)
             kwargs: dict = {"show_plot": False, "backend": backend}
             if needs_station:
                 station_key = self._plot_station_widget.value
@@ -1204,11 +1251,31 @@ class MTDataApp(param.Parameterized):
                 method = getattr(self._plot_source(), method_name)
                 plot_obj = method(**kwargs)
 
+            if isinstance(plot_obj, BokehPlotStrike) and strike_paths is not None:
+                plot_obj.strike_df = cached_strike_df
+                plot_obj.param.watch(self._invalidate_strike_cache, "rotation_angle")
+
             # If the plot object has a panel() method, embed the full
             # interactive Panel app (controls + live plot).  Otherwise fall
             # back to the plain .plot() render for classes without panel().
             if hasattr(plot_obj, "panel") and callable(plot_obj.panel):
                 panel_app = plot_obj.panel()
+                if (
+                    isinstance(plot_obj, BokehPlotStrike)
+                    and strike_paths is not None
+                    and plot_obj.strike_df is not None
+                ):
+                    snapshots = tuple(
+                        self._mt_data.get_station(path).copy(deep=True)
+                        for path in strike_paths
+                    )
+                    self._strike_cache = (
+                        self._mt_data,
+                        strike_paths,
+                        snapshots,
+                        plot_obj,
+                        plot_obj.strike_df,
+                    )
                 self._plot_display.objects = [panel_app]
                 self._plot_status.object = f"✅ **{plot_label}** rendered."
                 self._plot_status.styles = {"color": "#1a6600"}

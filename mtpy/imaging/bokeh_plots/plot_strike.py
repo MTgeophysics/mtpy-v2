@@ -119,6 +119,7 @@ class PlotStrike(PlotBase, param.Parameterized):
 
     def _on_rotation_changed(self, event):
         """Apply the change in rotation and rebuild the strike DataFrame."""
+        self.strike_df = None
         delta = event.new - event.old
         if hasattr(self.mt_data, "rotate") and hasattr(self.mt_data, "get_station"):
             self.mt_data.rotate(delta, inplace=True)
@@ -160,7 +161,8 @@ class PlotStrike(PlotBase, param.Parameterized):
 
         for mt in self._iter_mt_objects():
             if mt.has_impedance():
-                zinv = mt.Z.invariants
+                z = mt.Z
+                zinv = z.invariants
                 zs = 270 - zinv.strike
                 for period, plot_strike, strike in zip(mt.period, zs, zinv.strike):
                     entries.append(
@@ -172,7 +174,7 @@ class PlotStrike(PlotBase, param.Parameterized):
                         }
                     )
 
-                pt = mt.pt
+                pt = z.phase_tensor
                 az = 270 - pt.azimuth
                 az_err = pt.azimuth_error
                 az[pt.phimax == 0] = np.nan

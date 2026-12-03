@@ -115,6 +115,40 @@ class TestPlotStrikeBokehData:
         assert "invariant" in estimates
         assert "pt" in estimates
 
+    @pytest.mark.parametrize("error_floor", [None, 1.0])
+    def test_strike_df_reuses_impedance_and_preserves_values(
+        self, bokeh_plot_strike_class, mt_object_cache, monkeypatch, error_floor
+    ):
+        mt = mt_object_cache.copy()
+        expected_strike = mt.Z.invariants.strike.copy()
+        expected_pt = mt.pt
+        expected_pt_azimuth = expected_pt.azimuth.copy()
+        expected_pt_plot = 270 - expected_pt_azimuth
+        expected_pt_plot[expected_pt.phimax == 0] = np.nan
+        if error_floor:
+            expected_pt_plot[expected_pt.azimuth_error > error_floor] = 0.0
+
+        impedance_property = type(mt).Z
+        accesses = []
+
+        def get_impedance(station):
+            accesses.append(station)
+            return impedance_property.fget(station)
+
+        monkeypatch.setattr(type(mt), "Z", property(get_impedance))
+        plotter = bokeh_plot_strike_class(
+            {"station": mt}, show_plot=False, pt_error_floor=error_floor
+        )
+        plotter.make_strike_df()
+
+        assert accesses == [mt]
+        invariant = plotter.get_estimate("invariant")
+        pt = plotter.get_estimate("pt")
+        np.testing.assert_allclose(invariant.measured_strike, expected_strike)
+        np.testing.assert_allclose(invariant.plot_strike, 270 - expected_strike)
+        np.testing.assert_allclose(pt.measured_strike, expected_pt_azimuth)
+        np.testing.assert_allclose(pt.plot_strike, expected_pt_plot, equal_nan=True)
+
     def test_get_estimate_filters_by_type(self, bokeh_plot_strike_class, mt_data_tree):
         plotter = bokeh_plot_strike_class(mt_data_tree, show_plot=False)
         plotter.make_strike_df()

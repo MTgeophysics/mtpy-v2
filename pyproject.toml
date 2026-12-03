@@ -34,6 +34,7 @@ dependencies = [
     "numpy",
     "scipy",
     "xarray>=2024.10.0",
+    "cftime",
     "matplotlib>=3.7",
     "pyproj",
     "configparser",

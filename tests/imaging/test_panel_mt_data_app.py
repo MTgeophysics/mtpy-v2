@@ -1237,6 +1237,189 @@ def test_generate_plot_calls_correct_method():
     getattr(mock_mt, method_name).assert_called_once()
 
 
+@pytest.fixture
+def strike_cache_app(monkeypatch):
+    from mt_metadata import TF_EDI_CGG
+
+    from mtpy import MT
+    from mtpy.imaging.bokeh_plots.plot_strike import PlotStrike
+
+    station = MT(TF_EDI_CGG)
+    station.read()
+    data = MTData()
+    data.add_station(station)
+    second = station.copy()
+    second.station = "CACHE02"
+    data.add_station(second)
+
+    app = _make_app()
+    app._complete_load(data)
+    app._plot_type_widget.value = "Strike"
+    builds = []
+    original = PlotStrike.make_strike_df
+
+    def build(plotter):
+        builds.append(plotter)
+        return original(plotter)
+
+    monkeypatch.setattr(PlotStrike, "make_strike_df", build)
+    return app, builds
+
+
+def _render_strike(app):
+    app._plot_type_widget.value = "Strike"
+    app._on_generate_plot_clicked(None)
+    assert app._plot_status.object.startswith("✅")
+    assert app._strike_cache is not None
+    return app._strike_cache[-1]
+
+
+@pytest.mark.plotting
+def test_strike_cache_reuses_dataframe_and_tracks_selection(strike_cache_app):
+    app, builds = strike_cache_app
+    all_data = _render_strike(app)
+    assert len(builds) == 1
+    assert _render_strike(app) is all_data
+    assert len(builds) == 1
+    app._plot_type_widget.value = "Station Map"
+    app._on_generate_plot_clicked(None)
+    assert _render_strike(app) is all_data
+    assert len(builds) == 1
+
+    app._apply_selection([app.mt_data.station_paths[0]], origin="test")
+    selected_data = _render_strike(app)
+    assert len(builds) == 2
+    assert len(selected_data) < len(all_data)
+    assert _render_strike(app) is selected_data
+    assert len(builds) == 2
+
+    app._plot_selected_only_widget.value = False
+    pd.testing.assert_frame_equal(_render_strike(app), all_data)
+    assert len(builds) == 3
+
+
+@pytest.mark.plotting
+def test_strike_selection_auto_update_rebuilds_before_rendering(strike_cache_app):
+    app, builds = strike_cache_app
+    all_data = _render_strike(app)
+    app._plot_auto_widget.value = True
+    app._apply_selection([app.mt_data.station_paths[0]], origin="test")
+    assert len(builds) == 2
+    assert len(app._strike_cache[-1]) < len(all_data)
+
+
+@pytest.mark.plotting
+def test_strike_cache_detects_programmatic_in_place_edits(strike_cache_app):
+    app, builds = strike_cache_app
+    original = _render_strike(app).copy()
+    dataset = app.mt_data.get_station(app.mt_data.station_paths[0])
+    dataset.transfer_function.values[0, 0, 3] += 100 + 50j
+
+    updated = _render_strike(app)
+    assert len(builds) == 2
+    assert not updated.equals(original)
+    fresh = app.mt_data.plot_strike(backend="bokeh", show_plot=False)
+    fresh.make_strike_df()
+    pd.testing.assert_frame_equal(updated, fresh.strike_df)
+
+
+@pytest.mark.plotting
+@pytest.mark.parametrize("selected_only", [False, True])
+def test_strike_cache_invalidated_by_rotation(strike_cache_app, selected_only):
+    app, builds = strike_cache_app
+    if selected_only:
+        app._apply_selection([app.mt_data.station_paths[0]], origin="test")
+    _render_strike(app)
+
+    rotation = next(
+        widget
+        for widget in app._plot_display.select(pn.widgets.TextInput)
+        if widget.name == "Rotation Angle"
+    )
+    rotation.value = "15"
+    assert app._strike_cache is None
+    assert len(builds) == 2
+
+    updated = _render_strike(app)
+    assert len(builds) == 3
+    fresh = app._plot_source().plot_strike(backend="bokeh", show_plot=False)
+    fresh.make_strike_df()
+    pd.testing.assert_frame_equal(updated, fresh.strike_df)
+
+
+@pytest.mark.plotting
+def test_strike_cache_not_reused_after_failed_rotation(strike_cache_app, monkeypatch):
+    app, builds = strike_cache_app
+    _render_strike(app)
+    rotate = app.mt_data.rotate
+
+    def rotate_then_fail(angle, inplace=True):
+        rotate(angle, inplace=inplace)
+        raise ValueError("rotation failed")
+
+    monkeypatch.setattr(app.mt_data, "rotate", rotate_then_fail)
+    rotation = next(
+        widget
+        for widget in app._plot_display.select(pn.widgets.TextInput)
+        if widget.name == "Rotation Angle"
+    )
+    rotation.value = "15"
+    assert any(
+        "Rotation Error" in str(pane.object)
+        for pane in app._plot_display.select(pn.pane.Markdown)
+    )
+    updated = _render_strike(app)
+    assert len(builds) == 2
+    fresh = app.mt_data.plot_strike(backend="bokeh", show_plot=False)
+    fresh.make_strike_df()
+    pd.testing.assert_frame_equal(updated, fresh.strike_df)
+
+
+@pytest.mark.plotting
+def test_strike_cache_invalidated_by_editor_and_table_edits(strike_cache_app):
+    app, builds = strike_cache_app
+    original = _render_strike(app).copy()
+    path = app.mt_data.station_paths[0]
+    station = app.mt_data.get_station(path, as_mt=True)
+    z = station.Z
+    impedance = z.z
+    impedance[0, 0, 1] += 100 + 50j
+    z.z = impedance
+    app._tf_editor_app._save_edits(path, station, z, station.Tipper)
+    assert app._strike_cache is None
+    updated = _render_strike(app)
+    assert len(builds) == 2
+    assert not updated.equals(original)
+
+    app._edit_table_toggle.value = True
+    table = app._station_table.value.copy()
+    table.loc[0, "latitude"] += 0.01
+    app._station_table.value = table
+    app._on_update_table_clicked(None)
+    assert app._strike_cache is None
+    _render_strike(app)
+    assert len(builds) == 3
+
+
+@pytest.mark.plotting
+def test_strike_cache_invalidated_on_load_and_reset(strike_cache_app):
+    app, builds = strike_cache_app
+    _render_strike(app)
+    data = app.mt_data
+    app._complete_load(data)
+    assert app._strike_cache is None
+    _render_strike(app)
+    assert len(builds) == 2
+
+    app._append_toggle.value = True
+    app._complete_load(MTData())
+    assert app._strike_cache is None
+    _render_strike(app)
+    assert len(builds) == 3
+    app._on_reset_clicked(None)
+    assert app._strike_cache is None
+
+
 @pytest.mark.plotting
 def test_multiple_responses_initially_render_in_plot_tab():
     """The embedded multiple-response panel displays its first station."""
