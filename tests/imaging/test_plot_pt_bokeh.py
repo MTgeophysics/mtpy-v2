@@ -7,6 +7,7 @@ from mt_metadata import TF_EDI_CGG
 
 from mtpy import MT
 
+
 pytestmark = pytest.mark.plotting
 
 
@@ -93,6 +94,112 @@ class TestPlotPhaseTensorBokeh:
         assert set(plotter.figures.keys()) == {"pt", "phase", "skew", "strike"}
         assert plotter.figures["pt"].xaxis[0].axis_label == "Period (s)"
         assert plotter.figures["strike"].yaxis[0].axis_label == "Strike (deg)"
+
+    def test_plot_without_uncertainties_keeps_values_and_hides_error_bars(
+        self, bokeh_plot_pt_class, pt_object
+    ):
+        from bokeh.models import Whisker
+
+        from mtpy.core.transfer_function.pt import PhaseTensor
+
+        pt = PhaseTensor(pt=pt_object.pt.copy(), frequency=pt_object.frequency.copy())
+        assert pt.phimin_error is None
+        plotter = bokeh_plot_pt_class(pt, show_plot=False)
+        plotter.panel()
+
+        expected = {
+            "phase": [pt.phimin, pt.phimax],
+            "skew": [pt.beta, pt.ellipticity],
+            "strike": [pt.azimuth],
+        }
+        for figure_name, values in expected.items():
+            whiskers = list(plotter.figures[figure_name].select({"type": Whisker}))
+            assert len(whiskers) == len(values)
+            for value in values:
+                matching = [
+                    whisker.source.data
+                    for whisker in whiskers
+                    if np.allclose(whisker.source.data["value"], value)
+                ]
+                assert matching
+                assert np.isnan(matching[0]["low"]).all()
+                assert np.isnan(matching[0]["high"]).all()
+
+    @pytest.mark.parametrize(
+        ("error_name", "figure_name", "value_name"),
+        [
+            ("phimin_error", "phase", "phimin"),
+            ("phimax_error", "phase", "phimax"),
+            ("beta_error", "skew", "beta"),
+            ("ellipticity_error", "skew", "ellipticity"),
+            ("azimuth_error", "strike", "azimuth"),
+        ],
+    )
+    def test_missing_individual_error_preserves_other_error_bars(
+        self,
+        bokeh_plot_pt_class,
+        pt_object,
+        monkeypatch,
+        error_name,
+        figure_name,
+        value_name,
+    ):
+        from bokeh.models import Whisker
+
+        monkeypatch.setattr(type(pt_object), error_name, property(lambda self: None))
+        plotter = bokeh_plot_pt_class(pt_object, show_plot=False)
+        plotter.plot(show=False)
+        source = next(
+            whisker.source.data
+            for whisker in plotter.figures[figure_name].select({"type": Whisker})
+            if np.allclose(whisker.source.data["value"], getattr(pt_object, value_name))
+        )
+        assert np.isnan(source["low"]).all()
+        assert np.isnan(source["high"]).all()
+
+        if figure_name != "strike":
+            other = [
+                whisker.source.data
+                for whisker in plotter.figures[figure_name].select({"type": Whisker})
+                if whisker.source.data is not source
+            ]
+            assert any(np.isfinite(data["low"]).any() for data in other)
+
+    @pytest.mark.parametrize("with_errors", [False, True])
+    def test_error_bounds_follow_valid_period_mask(
+        self, bokeh_plot_pt_class, pt_object, with_errors
+    ):
+        from bokeh.models import Whisker
+
+        from mtpy.core.transfer_function.pt import PhaseTensor
+
+        if not with_errors:
+            pt_object = PhaseTensor(
+                pt=pt_object.pt.copy(), frequency=pt_object.frequency.copy()
+            )
+        periods = pt_object.period.copy()
+        periods[0] = np.inf
+        pt_object._dataset = pt_object._dataset.assign_coords(period=periods)
+        plotter = bokeh_plot_pt_class(
+            pt_object, show_plot=False, x_limits=(0.001, 10000)
+        )
+        plotter.plot(show=False)
+
+        valid = np.isfinite(pt_object.frequency) & (pt_object.frequency > 0)
+        values = pt_object.phimin[valid]
+        source = next(
+            whisker.source.data
+            for whisker in plotter.figures["phase"].select({"type": Whisker})
+            if np.allclose(whisker.source.data["value"], values)
+        )
+        np.testing.assert_allclose(source["period"], 1 / pt_object.frequency[valid])
+        if with_errors:
+            errors = pt_object.phimin_error[valid]
+            np.testing.assert_allclose(source["low"], values - errors, equal_nan=True)
+            np.testing.assert_allclose(source["high"], values + errors, equal_nan=True)
+        else:
+            assert np.isnan(source["low"]).all()
+            assert np.isnan(source["high"]).all()
 
     def test_constructor_honors_kwargs(self, bokeh_plot_pt_class, pt_object):
         plotter = bokeh_plot_pt_class(

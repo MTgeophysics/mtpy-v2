@@ -34,6 +34,7 @@ from mtpy.imaging.bokeh_plots.bokeh_plot_base import (
     BokehPlotBase,
 )
 
+
 _PALETTE_OPTIONS = ["turbo", "viridis", "magma", "inferno", "plasma", "cividis"]
 
 
@@ -202,6 +203,13 @@ class PlotPhaseTensor(BokehPlotBase):
         period = 1.0 / frequency[valid]
         return period, valid
 
+    @staticmethod
+    def _valid_errors(errors, valid):
+        """Use NaN bounds when uncertainty data is unavailable."""
+        if errors is None:
+            return np.full(np.count_nonzero(valid), np.nan)
+        return np.asarray(errors, dtype=float)[valid]
+
     def _compute_pt_limits(self, phimin, phimax):
         if self.pt_limits is None:
             pt_min = np.nan_to_num(phimin)
@@ -262,15 +270,15 @@ class PlotPhaseTensor(BokehPlotBase):
 
         phimin = np.asarray(self.pt.phimin, dtype=float)[valid]
         phimax = np.asarray(self.pt.phimax, dtype=float)[valid]
-        phimin_err = np.asarray(self.pt.phimin_error, dtype=float)[valid]
-        phimax_err = np.asarray(self.pt.phimax_error, dtype=float)[valid]
+        phimin_err = self._valid_errors(self.pt.phimin_error, valid)
+        phimax_err = self._valid_errors(self.pt.phimax_error, valid)
 
         azimuth = np.asarray(self.pt.azimuth, dtype=float)[valid]
-        azimuth_err = np.asarray(self.pt.azimuth_error, dtype=float)[valid]
+        azimuth_err = self._valid_errors(self.pt.azimuth_error, valid)
         skew = np.asarray(self.pt.beta, dtype=float)[valid]
-        skew_err = np.asarray(self.pt.beta_error, dtype=float)[valid]
+        skew_err = self._valid_errors(self.pt.beta_error, valid)
         ellipticity = np.asarray(self.pt.ellipticity, dtype=float)[valid]
-        ellipticity_err = np.asarray(self.pt.ellipticity_error, dtype=float)[valid]
+        ellipticity_err = self._valid_errors(self.pt.ellipticity_error, valid)
 
         color_array = np.asarray(self.get_pt_color_array(self.pt), dtype=float)[valid]
 

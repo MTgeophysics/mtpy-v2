@@ -1610,6 +1610,30 @@ def test_generate_phase_tensor_plot_uses_panel_and_station_key():
 
 
 @pytest.mark.plotting
+def test_generate_phase_tensor_plot_without_uncertainties():
+    import numpy as np
+    from mt_metadata import TF_EDI_CGG
+
+    from mtpy import MT
+
+    station = MT(TF_EDI_CGG)
+    station.read()
+    station.impedance_error = np.zeros_like(station.impedance_error)
+    data = MTData()
+    path = data.add_station(station)
+    assert data.get_station(path, as_mt=True).pt.phimin_error is None
+
+    app = _make_app()
+    app._complete_load(data)
+    app._plot_type_widget.value = "Phase Tensor (single station)"
+    app._plot_station_widget.value = path
+    app._on_generate_plot_clicked(None)
+
+    assert app._plot_status.object.startswith("✅")
+    assert app._plot_display.select(pn.pane.Bokeh)
+
+
+@pytest.mark.plotting
 def test_generate_phase_tensor_pseudosection_uses_panel_app():
     """Phase Tensor Pseudosection should embed plot_obj.panel()."""
     app = _make_app()
