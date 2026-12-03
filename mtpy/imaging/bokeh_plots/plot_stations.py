@@ -297,9 +297,9 @@ class PlotStations(BokehPlotBase):
     def panel(self):
         """Return a standalone, embeddable Panel app (controls + live plot).
 
-        The returned ``pn.Column`` contains a row of option widgets and a
-        live Bokeh plot pane.  Clicking *Refresh* re-renders the plot with
-        the current widget values.
+        The returned ``pn.Column`` contains a collapsible card of option
+        widgets and a live Bokeh plot pane. Changing an option re-renders
+        the plot automatically.
 
         The widget values are kept in sync with this object's ``param``
         attributes so the same object can be used programmatically or
@@ -337,55 +337,58 @@ class PlotStations(BokehPlotBase):
         w_marker_color = pn.widgets.ColorPicker(
             name="Marker color", value=self._to_hex(self.marker_color)
         )
-        refresh_btn = pn.widgets.Button(
-            name="🔄 Refresh", button_type="success", width=120
-        )
-
         plot_pane = pn.pane.Bokeh(sizing_mode="stretch_width")
         error_pane = pn.pane.Markdown(sizing_mode="stretch_width")
 
-        def _refresh(_event=None):
+        widgets = {
+            "plot_title": w_title,
+            "bokeh_tile_provider": w_tile,
+            "plot_cx": w_plot_cx,
+            "plot_names": w_plot_names,
+            "marker": w_marker,
+            "marker_size": w_marker_size,
+            "marker_color": w_marker_color,
+        }
+        for parameter, widget in widgets.items():
+            widget.link(self, value=parameter, bidirectional=True)
+
+        def _refresh(*events):
             try:
-                self.plot_title = w_title.value
-                self.bokeh_tile_provider = w_tile.value
-                self.plot_cx = w_plot_cx.value
-                self.plot_names = w_plot_names.value
-                self.marker = w_marker.value
-                self.marker_size = w_marker_size.value
-                self.marker_color = w_marker_color.value
-                # Reset cached pad so it is recomputed for new basemap projection
-                self.pad = None
+                if any(event.name == "plot_cx" for event in events):
+                    self.pad = None
                 fig = self.plot(show=False)
                 plot_pane.object = fig
                 error_pane.object = ""
             except Exception as exc:
-                pass
-
+                self.logger.exception("Failed to render station plot")
                 error_pane.object = f"❌ Plot Error: `{type(exc).__name__}: {exc}`"
                 plot_pane.object = None
 
-        refresh_btn.on_click(_refresh)
+        self.param.watch(_refresh, list(widgets))
 
         # Render an initial plot
         _refresh()
 
-        controls = pn.Row(
-            pn.Column(
-                w_title,
-                w_tile,
-                w_plot_cx,
-                w_plot_names,
-                width=280,
-                margin=(0, 20, 0, 0),
+        controls = pn.Card(
+            pn.Row(
+                pn.Column(
+                    w_title,
+                    w_tile,
+                    w_plot_cx,
+                    w_plot_names,
+                    width=280,
+                    margin=(0, 20, 0, 0),
+                ),
+                pn.Column(
+                    w_marker,
+                    w_marker_size,
+                    w_marker_color,
+                    width=260,
+                ),
+                sizing_mode="fixed",
             ),
-            pn.Column(
-                w_marker,
-                w_marker_size,
-                w_marker_color,
-                refresh_btn,
-                width=260,
-            ),
-            sizing_mode="fixed",
+            title="Plot options",
+            collapsed=False,
         )
 
         return pn.Column(controls, error_pane, plot_pane, sizing_mode="stretch_width")

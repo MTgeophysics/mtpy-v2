@@ -11,6 +11,7 @@ from shapely.geometry import Point
 
 import mtpy.utils.exceptions as mtex
 
+
 pytestmark = pytest.mark.plotting
 
 
@@ -200,16 +201,20 @@ class TestPlotStationsPanel:
 
         assert isinstance(result, pn.Column)
 
-    def test_panel_has_row_of_controls(self, bokeh_plot_stations_class, station_gdf):
+    def test_panel_has_collapsible_controls(
+        self, bokeh_plot_stations_class, station_gdf
+    ):
         import panel as pn
 
         plotter = bokeh_plot_stations_class(station_gdf, show_plot=False, plot_cx=False)
         result = plotter.panel()
 
-        # First child should be a Row containing the two control columns
-        assert len(result) >= 2
         controls = result[0]
-        assert isinstance(controls, pn.Row)
+        assert isinstance(controls, pn.Card)
+        assert controls.collapsible
+        assert isinstance(controls[0], pn.Row)
+        controls.collapsed = True
+        assert controls.collapsed
 
     def test_panel_contains_title_widget(self, bokeh_plot_stations_class, station_gdf):
         import panel as pn
@@ -250,9 +255,7 @@ class TestPlotStationsPanel:
         color_pickers = _find_widgets(result, pn.widgets.ColorPicker)
         assert len(color_pickers) >= 1
 
-    def test_panel_contains_refresh_button(
-        self, bokeh_plot_stations_class, station_gdf
-    ):
+    def test_panel_has_no_refresh_button(self, bokeh_plot_stations_class, station_gdf):
         import panel as pn
 
         plotter = bokeh_plot_stations_class(station_gdf, show_plot=False, plot_cx=False)
@@ -268,7 +271,7 @@ class TestPlotStationsPanel:
             return found
 
         buttons = _find_widgets(result, pn.widgets.Button)
-        assert any("Refresh" in (b.name or "") for b in buttons)
+        assert not any("Refresh" in (b.name or "") for b in buttons)
 
     def test_panel_renders_initial_plot(self, bokeh_plot_stations_class, station_gdf):
         """panel() should render a plot immediately (pane.object is set)."""
@@ -285,15 +288,91 @@ class TestPlotStationsPanel:
     def test_panel_plot_updates_on_title_change(
         self, bokeh_plot_stations_class, station_gdf
     ):
-        """After panel() is returned, changing title param should be reflected
-        on next explicit refresh.  Here we test by directly calling plot()."""
+        import panel as pn
 
         plotter = bokeh_plot_stations_class(station_gdf, show_plot=False, plot_cx=False)
-        plotter.panel()  # renders initial plot
+        app = plotter.panel()
+        title = next(w for w in app.select(pn.widgets.TextInput) if w.name == "Title")
 
         plotter.plot_title = "Updated Title"
-        fig = plotter.plot(show=False)
-        assert fig.title.text == "Updated Title"
+        assert title.value == "Updated Title"
+        assert app[-1].object.title.text == "Updated Title"
+
+        title.value = "Widget Title"
+        assert plotter.plot_title == "Widget Title"
+        assert app[-1].object.title.text == "Widget Title"
+
+    @pytest.mark.parametrize(
+        ("widget_name", "parameter", "value"),
+        [
+            ("Basemap", "bokeh_tile_provider", "CartoDB.Voyager"),
+            ("Show basemap", "plot_cx", True),
+            ("Show labels", "plot_names", False),
+            ("Marker", "marker", "s"),
+            ("Marker size", "marker_size", 17),
+            ("Marker color", "marker_color", "#ff0000"),
+        ],
+    )
+    def test_panel_widgets_redraw(
+        self, bokeh_plot_stations_class, station_gdf, widget_name, parameter, value
+    ):
+        import panel as pn
+
+        plotter = bokeh_plot_stations_class(station_gdf, show_plot=False, plot_cx=False)
+        app = plotter.panel()
+        widget = next(w for w in app.select(pn.widgets.Widget) if w.name == widget_name)
+        initial_value = widget.value
+        old_figure = app[-1].object
+
+        widget.value = value
+
+        assert getattr(plotter, parameter) == value
+        assert app[-1].object is plotter.fig
+        assert app[-1].object is not old_figure
+        if parameter == "plot_cx":
+            assert abs(app[-1].object.x_range.start) > 1_000_000
+        elif parameter == "plot_names":
+            assert not any(
+                r.__class__.__name__ == "LabelSet" for r in plotter.fig.center
+            )
+        elif parameter in ("marker", "marker_size", "marker_color"):
+            glyph = next(r.glyph for r in plotter.fig.renderers if hasattr(r, "glyph"))
+            if parameter == "marker":
+                assert glyph.marker == "square"
+            elif parameter == "marker_size":
+                assert glyph.size == value
+            else:
+                assert glyph.fill_color == value
+
+        updated_figure = app[-1].object
+        setattr(plotter, parameter, initial_value)
+        assert widget.value == initial_value
+        assert app[-1].object is not updated_figure
+        if parameter == "plot_cx":
+            assert -121 < app[-1].object.x_range.start < -119
+
+    def test_panel_recovers_after_plot_error(
+        self, bokeh_plot_stations_class, station_gdf, monkeypatch
+    ):
+        import panel as pn
+
+        plotter = bokeh_plot_stations_class(station_gdf, show_plot=False, plot_cx=False)
+        app = plotter.panel()
+        title = next(w for w in app.select(pn.widgets.TextInput) if w.name == "Title")
+        original_plot = plotter.plot
+
+        def fail_plot(*args, **kwargs):
+            raise ValueError("plot failed")
+
+        monkeypatch.setattr(plotter, "plot", fail_plot)
+        title.value = "Failure"
+        assert "plot failed" in app[-2].object
+        assert app[-1].object is None
+
+        monkeypatch.setattr(plotter, "plot", original_plot)
+        title.value = "Recovered"
+        assert app[-2].object == ""
+        assert app[-1].object.title.text == "Recovered"
 
     def test_panel_uses_checkboxes_for_toggles(
         self, bokeh_plot_stations_class, station_gdf
