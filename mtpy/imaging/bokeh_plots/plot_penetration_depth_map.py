@@ -7,7 +7,10 @@ import panel as pn
 import param
 
 from mtpy.core import Z
-from mtpy.imaging.bokeh_plots.bokeh_plot_base import BOKEH_PALETTE_NAMES
+from mtpy.imaging.bokeh_plots.bokeh_plot_base import (
+    BOKEH_PALETTE_NAMES,
+    BOKEH_PALETTE_OPTIONS,
+)
 from mtpy.imaging.bokeh_plots.bokeh_plot_base_maps import BokehPlotBaseMaps
 
 
@@ -223,16 +226,8 @@ class PlotPenetrationDepthMap(BokehPlotBaseMaps):
         return components
 
     def _get_palette(self):
-        palette_map = {
-            "magma": Magma256,
-            "inferno": Inferno256,
-            "plasma": Plasma256,
-            "viridis": Viridis256,
-            "cividis": Cividis256,
-            "turbo": Turbo256,
-        }
-        palette = palette_map.get(str(self.depth_cmap).lower(), Magma256)
-        return palette if palette is not None else Magma256
+        palette = BOKEH_PALETTE_OPTIONS.get(str(self.depth_cmap).lower())
+        return palette if palette else Magma256
 
     def _image_from_map_output(self, output):
         if hasattr(output[0], "triangles"):

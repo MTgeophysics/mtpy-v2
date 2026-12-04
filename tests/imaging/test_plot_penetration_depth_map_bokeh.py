@@ -188,6 +188,15 @@ class TestPlotPenetrationDepthMapParams:
         assert plotter.plot_te is False
         assert plotter.depth_cmap == "viridis"
 
+    def test_reversed_cmap_uses_reversed_palette(self, fake_plotter):
+        fake_plotter.plot_te = fake_plotter.plot_tm = False
+        fake_plotter.depth_cmap = "magma_r"
+        fake_plotter.plot()
+        palette = fake_plotter.renderers["det"][0].glyph.color_mapper.palette
+        from bokeh.palettes import Magma256
+
+        assert list(palette) == list(reversed(Magma256))
+
     def test_invalid_cmap_rejected(self, bokeh_plot_penetration_depth_map_class):
         plotter = bokeh_plot_penetration_depth_map_class({}, show_plot=False)
         with pytest.raises(ValueError):
