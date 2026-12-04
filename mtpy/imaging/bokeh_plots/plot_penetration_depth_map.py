@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import numpy as np
+import panel as pn
+import param
 
 from mtpy.core import Z
+from mtpy.imaging.bokeh_plots.bokeh_plot_base import BOKEH_PALETTE_NAMES
 from mtpy.imaging.bokeh_plots.bokeh_plot_base_maps import BokehPlotBaseMaps
+
 
 try:
     from bokeh.io import show
@@ -51,11 +55,47 @@ except ImportError:  # pragma: no cover - optional dependency
 class PlotPenetrationDepthMap(BokehPlotBaseMaps):
     """Plot the depth of penetration based on the Niblett-Bostick approximation."""
 
+    plot_period = param.Number(
+        default=1.0,
+        bounds=(0, None),
+        inclusive_bounds=(False, True),
+        doc="Plot period (s)",
+    )
+    depth_units = param.ObjectSelector(
+        default="km", objects=["km", "m"], doc="Depth units"
+    )
+    plot_det = param.Boolean(default=True, doc="Plot determinant depth")
+    plot_te = param.Boolean(default=True, doc="Plot TE mode (xy) depth")
+    plot_tm = param.Boolean(default=True, doc="Plot TM mode (yx) depth")
+    plot_stations = param.Boolean(default=True, doc="Plot station markers")
+    depth_cmap = param.ObjectSelector(
+        default="magma", objects=BOKEH_PALETTE_NAMES, doc="Depth color palette"
+    )
+    marker_color = param.Color(default="#000000", doc="Station marker color")
+    subplot_title_dict = param.Dict(
+        default={"det": "Determinant", "xy": "TE Mode", "yx": "TM Mode"},
+        doc="Subplot titles keyed by component",
+    )
+    depth_range = param.Parameter(
+        default=(None, None), doc="Color limits (min, max); None for auto"
+    )
+    depth_tolerance = param.Number(
+        default=1, bounds=(0, None), doc="Outlier filter, in standard deviations"
+    )
+    subplot_wspace = param.Number(
+        default=0.2, bounds=(0, None), doc="Subplot width space"
+    )
+    subplot_hspace = param.Number(
+        default=0.1, bounds=(0, None), doc="Subplot height space"
+    )
+    font_size = param.Integer(default=8, bounds=(4, 30), doc="Base font size (pt)")
+
     def __init__(self, mt_data, **kwargs):
         self.mt_data = mt_data
         self._depth_array_cache = None
         self._interpolated_mt_data_cache = None
         self._interpolated_mt_data_cache_period = None
+        self._old_plot_period = None
 
         self.fig = None
         self.layout = None
@@ -63,52 +103,17 @@ class PlotPenetrationDepthMap(BokehPlotBaseMaps):
         self.renderers = {}
 
         super().__init__(**kwargs)
-
-        self.depth_units = "km"
-        self.plot_period = 1
-        self._old_plot_period = None
-        self.plot_det = True
-        self.plot_te = True
-        self.plot_tm = True
-        self.plot_stations = True
-        self.depth_cmap = "magma"
-        self.marker_color = "#000000"
-        self.marker_size = 10
-        self.subplot_title_dict = {
-            "det": "Determinant",
-            "xy": "TE Mode",
-            "yx": "TM Mode",
-        }
-        self.depth_range = [None, None]
-        self.depth_tolerance = 1
-
-        self.subplot_wspace = 0.2
-        self.subplot_hspace = 0.1
-        self.font_size = 8
-
-        for key, value in kwargs.items():
-            setattr(self, key, value)
+        self._update_depth_scale()
 
         if self.show_plot:
             self.plot()
 
-    @property
-    def depth_units(self):
-        """Depth units."""
+    @param.depends("depth_units", watch=True)
+    def _update_depth_scale(self):
+        """Update the depth scale and invalidate the cached depth array."""
 
-        return self._depth_units
-
-    @depth_units.setter
-    def depth_units(self, value):
-        """Depth units."""
-
-        self._depth_units = value
-        if value in ["km"]:
-            self.depth_scale = 1.0 / 1000
-        elif value in ["m"]:
-            self.depth_scale = 1
-        else:
-            raise ValueError("depth_units must be either 'km' or 'm'")
+        self.depth_scale = 1.0 / 1000 if self.depth_units == "km" else 1
+        self._old_plot_period = None
 
     def _require_bokeh(self):
         if (
@@ -403,3 +408,124 @@ class PlotPenetrationDepthMap(BokehPlotBaseMaps):
             show(self.layout)
 
         return self.layout
+
+    def panel(self):
+        """Return an interactive Panel app (options card + live plot).
+
+        Every option widget is linked to the matching ``param`` attribute;
+        changing it re-renders the plot.
+        """
+
+        if pn is None:
+            raise ImportError(
+                "panel is required for PlotPenetrationDepthMap.panel(). "
+                "Install with `pip install panel`."
+            )
+
+        w_period = pn.widgets.FloatInput(
+            name="Period (s)", value=float(self.plot_period), start=1e-8, width=120
+        )
+        w_units = pn.widgets.Select(
+            name="Depth units", value=self.depth_units, options=["km", "m"], width=120
+        )
+        w_tol = pn.widgets.FloatInput(
+            name="Outlier tolerance (std)", value=self.depth_tolerance, start=0
+        )
+        w_det = pn.widgets.Checkbox(name="Determinant", value=self.plot_det)
+        w_te = pn.widgets.Checkbox(name="TE mode", value=self.plot_te)
+        w_tm = pn.widgets.Checkbox(name="TM mode", value=self.plot_tm)
+        w_cmap = pn.widgets.Select(
+            name="Colormap", value=self.depth_cmap, options=BOKEH_PALETTE_NAMES
+        )
+        w_min = pn.widgets.FloatInput(
+            name="Depth min", value=self.depth_range[0], width=120
+        )
+        w_max = pn.widgets.FloatInput(
+            name="Depth max", value=self.depth_range[1], width=120
+        )
+        w_stations = pn.widgets.Checkbox(name="Show stations", value=self.plot_stations)
+        w_msize = pn.widgets.IntSlider(
+            name="Marker size", value=self.marker_size, start=1, end=50
+        )
+        w_mcolor = pn.widgets.ColorPicker(name="Marker color", value=self.marker_color)
+
+        widgets = {
+            "plot_period": w_period,
+            "depth_units": w_units,
+            "depth_tolerance": w_tol,
+            "plot_det": w_det,
+            "plot_te": w_te,
+            "plot_tm": w_tm,
+            "depth_cmap": w_cmap,
+            "plot_stations": w_stations,
+            "marker_size": w_msize,
+            "marker_color": w_mcolor,
+        }
+        for parameter, widget in widgets.items():
+            widget.link(self, value=parameter, bidirectional=True)
+
+        def _set_range(event):
+            self.depth_range = (w_min.value, w_max.value)
+
+        w_min.param.watch(_set_range, "value")
+        w_max.param.watch(_set_range, "value")
+
+        plot_pane = pn.pane.Bokeh(sizing_mode="stretch_width")
+        error_pane = pn.pane.Markdown(sizing_mode="stretch_width")
+
+        def _refresh(*events):
+            try:
+                layout = self.plot()
+                plot_pane.object = layout
+                error_pane.object = (
+                    "" if layout is not None else "No data to plot for these options."
+                )
+            except Exception as exc:
+                self.logger.exception("Failed to render penetration depth map")
+                error_pane.object = f"❌ Plot Error: `{type(exc).__name__}: {exc}`"
+                plot_pane.object = None
+
+        self.param.watch(_refresh, list(widgets) + ["depth_range"])
+        self._panel_refresh = _refresh
+        _refresh()
+
+        controls = pn.Card(
+            pn.Row(
+                pn.Column(
+                    pn.pane.Markdown("**Data**"),
+                    w_period,
+                    w_units,
+                    w_tol,
+                    width=260,
+                    margin=(0, 16, 0, 0),
+                ),
+                pn.Column(
+                    pn.pane.Markdown("**Components**"),
+                    w_det,
+                    w_te,
+                    w_tm,
+                    width=180,
+                    margin=(0, 16, 0, 0),
+                ),
+                pn.Column(
+                    pn.pane.Markdown("**Color**"),
+                    w_cmap,
+                    pn.Row(w_min, w_max),
+                    width=300,
+                    margin=(0, 16, 0, 0),
+                ),
+                pn.Column(
+                    pn.pane.Markdown("**Stations**"),
+                    w_stations,
+                    w_msize,
+                    w_mcolor,
+                    width=260,
+                ),
+                align="start",
+            ),
+            title="Plot options",
+            collapsed=False,
+            width=1100,
+        )
+
+        return pn.Column(controls, error_pane, plot_pane, sizing_mode="stretch_width")

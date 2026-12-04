@@ -6,6 +6,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+
 pytestmark = pytest.mark.plotting
 
 
@@ -59,7 +60,7 @@ class TestPlotPenetrationDepthMapBokeh:
     ):
         plotter = bokeh_plot_penetration_depth_map_class({}, show_plot=False)
 
-        with pytest.raises(ValueError, match="depth_units must be either 'km' or 'm'"):
+        with pytest.raises(ValueError):
             plotter.depth_units = "cm"
 
     def test_plot_reuses_cached_depth_array_for_same_period(
@@ -137,3 +138,112 @@ class TestPlotPenetrationDepthMapBokeh:
             and r.glyph.__class__.__name__ == "Image"
         ]
         assert len(image_renderers) == 1
+
+
+@pytest.fixture
+def fake_plotter(bokeh_plot_penetration_depth_map_class, depth_array, monkeypatch):
+    plotter = bokeh_plot_penetration_depth_map_class({}, show_plot=False)
+    calls = {"depth": 0}
+
+    def _fake_get_depth_array():
+        calls["depth"] += 1
+        return depth_array
+
+    def _fake_interpolate_to_map(_arr, _comp):
+        x = np.array([[-120.2, -120.0], [-120.2, -120.0]])
+        y = np.array([[40.0, 40.0], [40.2, 40.2]])
+        return x, y, np.array([[1.0, 1.1], [1.2, 1.3]])
+
+    monkeypatch.setattr(plotter, "_get_depth_array", _fake_get_depth_array)
+    monkeypatch.setattr(plotter, "_filter_depth_array", lambda arr, _c: arr)
+    monkeypatch.setattr(plotter, "interpolate_to_map", _fake_interpolate_to_map)
+    plotter.calls = calls
+    return plotter
+
+
+class TestPlotPenetrationDepthMapParams:
+    def test_attributes_are_params(self, bokeh_plot_penetration_depth_map_class):
+        names = [
+            "plot_period",
+            "depth_units",
+            "plot_det",
+            "plot_te",
+            "plot_tm",
+            "plot_stations",
+            "depth_cmap",
+            "marker_color",
+            "marker_size",
+            "depth_range",
+            "depth_tolerance",
+            "font_size",
+        ]
+        for name in names:
+            assert name in bokeh_plot_penetration_depth_map_class.param
+
+    def test_kwargs_set_params(self, bokeh_plot_penetration_depth_map_class):
+        plotter = bokeh_plot_penetration_depth_map_class(
+            {}, show_plot=False, depth_units="m", plot_te=False, depth_cmap="viridis"
+        )
+        assert plotter.depth_scale == 1
+        assert plotter.plot_te is False
+        assert plotter.depth_cmap == "viridis"
+
+    def test_invalid_cmap_rejected(self, bokeh_plot_penetration_depth_map_class):
+        plotter = bokeh_plot_penetration_depth_map_class({}, show_plot=False)
+        with pytest.raises(ValueError):
+            plotter.depth_cmap = "not_a_cmap"
+
+    def test_depth_units_change_invalidates_cache(self, fake_plotter):
+        fake_plotter.plot()
+        fake_plotter.plot()
+        assert fake_plotter.calls["depth"] == 1
+        fake_plotter.depth_units = "m"
+        fake_plotter.plot()
+        assert fake_plotter.calls["depth"] == 2
+
+    def test_component_toggles_change_figures(self, fake_plotter):
+        fake_plotter.plot_te = False
+        fake_plotter.plot_tm = False
+        fake_plotter.plot()
+        assert set(fake_plotter.figures) == {"det"}
+
+    def test_plot_stations_and_depth_range(self, fake_plotter):
+        fake_plotter.plot_det, fake_plotter.plot_te, fake_plotter.plot_tm = (
+            True,
+            False,
+            False,
+        )
+        fake_plotter.plot_stations = False
+        fake_plotter.depth_range = (0.0, 5.0)
+        fake_plotter.plot()
+        assert len(fake_plotter.renderers["det"]) == 1
+        mapper = fake_plotter.renderers["det"][0].glyph.color_mapper
+        assert (mapper.low, mapper.high) == (0.0, 5.0)
+
+
+class TestPlotPenetrationDepthMapPanel:
+    def test_panel_builds_card_and_replots_on_change(self, fake_plotter):
+        pn = pytest.importorskip("panel")
+        app = fake_plotter.panel()
+
+        card = app[0]
+        assert isinstance(card, pn.Card)
+        assert card.width >= 1000
+        assert fake_plotter.layout is not None
+        assert len(fake_plotter.figures) == 3
+
+        fake_plotter.plot_te = False
+        assert set(fake_plotter.figures) == {"det", "yx"}
+
+        fake_plotter.depth_range = (1.0, 2.0)
+        mapper = fake_plotter.renderers["det"][0].glyph.color_mapper
+        assert (mapper.low, mapper.high) == (1.0, 2.0)
+
+    def test_panel_widget_updates_param(self, fake_plotter):
+        pytest.importorskip("panel")
+        app = fake_plotter.panel()
+        card = app[0]
+        selects = [w for w in card.select() if getattr(w, "name", "") == "Depth units"]
+        selects[0].value = "m"
+        assert fake_plotter.depth_units == "m"
+        assert fake_plotter.depth_scale == 1
