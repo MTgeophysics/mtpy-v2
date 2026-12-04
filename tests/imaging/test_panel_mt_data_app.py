@@ -81,6 +81,35 @@ def test_file_pattern_change_updates_selector():
 
 
 @pytest.mark.plotting
+def test_all_mt_files_filter_lists_only_advertised_types(tmp_path):
+    names = [
+        "station.EDI",
+        "station.xml",
+        "station.avg",
+        "station.zmm",
+        "station.zss",
+        "station.zrr",
+        "station.h5",
+        "station.dat",
+        "station.data",
+        "notes.txt",
+        "station.edix",
+        "no_extension",
+    ]
+    for name in names:
+        (tmp_path / name).touch()
+    app = MTDataApp(data_directory=str(tmp_path))
+
+    assert set(app._file_selector._listing["name"]) == set(names[:9])
+    app._file_pattern_widget.value = "*.edi"
+    assert list(app._file_selector._listing["name"]) == ["station.EDI"]
+    app._file_pattern_widget.value = app._file_pattern_widget.options[
+        "All MT Files (*.edi *.xml *.avg *.z* *.h5 *.dat *.data)"
+    ]
+    assert set(app._file_selector._listing["name"]) == set(names[:9])
+
+
+@pytest.mark.plotting
 def test_load_with_no_selection_shows_warning():
     """Clicking Load with no files selected shows a warning status."""
     app = _make_app()
@@ -739,6 +768,59 @@ def test_save_path_follows_data_file_selector_directory(tmp_path):
     other.mkdir()
     app._file_selector.directory = str(other)
     assert Path(app._save_filename_widget.value) == other / "keep_name.h5"
+    assert Path(app._save_file_selector.directory) == other
+
+
+@pytest.mark.plotting
+def test_save_browser_folder_and_existing_file(tmp_path):
+    source = tmp_path / "source"
+    output = tmp_path / "output"
+    source.mkdir()
+    output.mkdir()
+    (output / "existing.h5").touch()
+    (output / "existing.dat").touch()
+    app = MTDataApp(data_directory=str(source))
+    app._save_filename_widget.value = str(source / "new.h5")
+
+    app._save_file_selector.directory = str(output)
+    assert Path(app._save_filename_widget.value) == output / "new.h5"
+    assert list(app._save_file_selector._listing["name"]) == ["existing.h5"]
+
+    app._save_file_selector._table.selection = [0]
+    assert Path(app._save_filename_widget.value) == output / "existing.h5"
+    assert app._save_file_selector._table.selectable == 1
+    assert not app._save_file_selector._select_all.visible
+    app._file_selector.directory = str(tmp_path)
+    assert Path(app._save_filename_widget.value) == output / "existing.h5"
+    assert app._save_file_selector._table in app.sidebar.select()
+
+    app._mt_data = MagicMock(spec=MTData)
+    app._mt_data.station_paths = ["station"]
+    with patch.object(app, "_save_to_mth5") as save:
+        app._on_save_clicked(None)
+    save.assert_called_once_with(output / "existing.h5")
+
+    app._save_format_widget.value = "ModEM (*.dat)"
+    assert app._save_file_selector.file_pattern == "*.dat"
+    assert list(app._save_file_selector._listing["name"]) == ["existing.dat"]
+    assert Path(app._save_filename_widget.value) == output / "existing.dat"
+
+
+@pytest.mark.plotting
+def test_save_rejects_remote_or_empty_destination(tmp_path):
+    app = MTDataApp(data_directory=str(tmp_path))
+    app._mt_data = MagicMock(spec=MTData)
+    before = app._save_filename_widget.value
+    app._save_file_selector.value = ["memory://bucket/output.h5"]
+    assert app._save_filename_widget.value == before
+    assert "remote" in app._status.object
+
+    with patch.object(app, "_save_to_mth5") as save:
+        for path in ("", "s3://bucket/output.h5"):
+            app._save_filename_widget.value = path
+            app._on_save_clicked(None)
+            assert "local output filename" in app._status.object
+    save.assert_not_called()
 
 
 # ── Integration test with real EDI file ──────────────────────────────────────

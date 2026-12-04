@@ -61,7 +61,8 @@ class FileBrowser(pn.viewable.Viewer):
     directory : str
         Current location (local path or fsspec URL).
     file_pattern : str
-        Glob applied to file names (e.g. ``"*.edi"``; ``"*.*"`` shows all).
+        Glob or semicolon-separated globs applied to file names
+        (e.g. ``"*.edi;*.xml"``; ``"*.*"`` shows files with an extension).
     value : list of str
         Selected files (absolute paths, or full URLs for remote files).
     recursive : bool
@@ -127,8 +128,10 @@ class FileBrowser(pn.viewable.Viewer):
         return str(path.parent)
 
     def _matches(self, name: str) -> bool:
-        pattern = (self.file_pattern or "*.*").lower()
-        if not fnmatch.fnmatch(name.lower(), pattern):
+        patterns = (self.file_pattern or "*.*").lower().split(";")
+        if not any(
+            fnmatch.fnmatch(name.lower(), p.strip()) for p in patterns if p.strip()
+        ):
             return False
         text = (self.search or "").strip().lower()
         if not text:

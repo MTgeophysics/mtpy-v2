@@ -51,6 +51,15 @@ def test_recursive_search_and_depth(tree):
     assert _names(fb) == ["d.edi"]
 
 
+def test_multiple_patterns_compose_with_recursive_search(tree):
+    fb = FileBrowser(directory=str(tree), file_pattern="*.edi; *.txt", recursive=True)
+    assert _names(fb) == ["a.edi", "b.txt", "c.edi", "d.edi"]
+    fb.search = "b"
+    assert _names(fb) == ["b.txt"]
+    fb.search = "*.edi"
+    assert _names(fb) == ["a.edi", "c.edi", "d.edi"]
+
+
 def test_navigation(tree):
     fb = FileBrowser(directory=str(tree))
     fb._subdirs.value = "line1"

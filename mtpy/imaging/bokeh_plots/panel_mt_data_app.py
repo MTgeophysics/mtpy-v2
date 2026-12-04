@@ -78,7 +78,7 @@ from bokeh.plotting import figure as bokeh_figure
 
 from mtpy.core.mt_collection import MTCollection
 from mtpy.core.mt_data import MTData
-from mtpy.imaging.bokeh_plots.file_browser import FileBrowser
+from mtpy.imaging.bokeh_plots.file_browser import FileBrowser, is_remote
 from mtpy.imaging.bokeh_plots.panel_mt_response_editor_tab import MTResponseEditorTab
 from mtpy.imaging.bokeh_plots.panel_simpeg1d_app import Simpeg1DPanelApp
 from mtpy.imaging.bokeh_plots.plot_strike import PlotStrike as BokehPlotStrike
@@ -115,7 +115,9 @@ Z_ERROR_TYPES: tuple[str, ...] = (
 T_ERROR_TYPES: tuple[str, ...] = ("absolute", "percent")
 
 SUPPORTED_FILE_PATTERNS: dict[str, str] = {
-    "All MT Files (*.edi *.xml *.avg *.z* *.h5 *.dat *.data)": "*.*",
+    "All MT Files (*.edi *.xml *.avg *.z* *.h5 *.dat *.data)": (
+        "*.edi;*.xml;*.avg;*.z*;*.h5;*.dat;*.data"
+    ),
     "EDI (*.edi)": "*.edi",
     "XML (*.xml)": "*.xml",
     "AVG (*.avg)": "*.avg",
@@ -300,14 +302,14 @@ class MTDataApp(param.Parameterized):
         self._file_pattern_widget = pn.widgets.Select(
             name="File Type Filter",
             options=SUPPORTED_FILE_PATTERNS,
-            value="*.*",
+            value=next(iter(SUPPORTED_FILE_PATTERNS.values())),
             width=320,
         )
 
         # ── File selector ─────────────────────────────────────────────────
         self._file_selector = FileBrowser(
             directory=str(Path(self.data_directory).expanduser().resolve()),
-            file_pattern=list(SUPPORTED_FILE_PATTERNS.values())[0],
+            file_pattern=self._file_pattern_widget.value,
         )
 
         # ── Load button ───────────────────────────────────────────────────
@@ -513,6 +515,17 @@ class MTDataApp(param.Parameterized):
             placeholder="e.g. my_survey.h5",
             width=320,
         )
+        self._save_destination_chosen = False
+        self._syncing_save_directory = False
+        self._save_file_selector = FileBrowser(
+            directory=self._file_selector.directory, file_pattern="*.h5"
+        )
+        self._save_file_selector._table.selectable = 1
+        self._save_file_selector._select_all.visible = False
+        self._save_file_selector.param.watch(
+            self._on_save_browser_directory_changed, "directory"
+        )
+        self._save_file_selector.param.watch(self._on_save_file_selected, "value")
         self._save_button = pn.widgets.Button(
             name="Save",
             button_type="success",
@@ -1351,15 +1364,51 @@ class MTDataApp(param.Parameterized):
             / f"{base_name}{extension}"
         )
         self._save_filename_widget.value = str(new_path)
+        self._save_file_selector.file_pattern = f"*{extension}"
 
         # Update the button label to reflect the format
         self._save_button.name = f"Save to {format_name.split('(')[0].strip()}"
 
     def _on_save_directory_changed(self, event: param.parameterized.Event) -> None:
-        """Point the output path at the browsed folder, keeping the file name."""
+        """Follow the source folder until a save destination is chosen."""
+        if self._save_destination_chosen or is_remote(event.new):
+            return
+        self._syncing_save_directory = True
+        try:
+            self._save_file_selector.directory = event.new
+        finally:
+            self._syncing_save_directory = False
         current = Path(self._save_filename_widget.value.strip() or "mt_collection.h5")
         name = current.name or "mt_collection.h5"
         self._save_filename_widget.value = str(Path(event.new) / name)
+
+    def _on_save_browser_directory_changed(
+        self, event: param.parameterized.Event
+    ) -> None:
+        if self._syncing_save_directory:
+            return
+        if is_remote(event.new):
+            self._set_status(
+                "⚠️ Saving to remote locations is not supported.", warning=True
+            )
+            return
+        self._save_destination_chosen = True
+        current = Path(self._save_filename_widget.value.strip() or "mt_collection.h5")
+        self._save_filename_widget.value = str(Path(event.new) / current.name)
+
+    def _on_save_file_selected(self, event: param.parameterized.Event) -> None:
+        if not event.new:
+            return
+        selected = event.new[-1]
+        if is_remote(selected):
+            self._set_status(
+                "⚠️ Saving to remote locations is not supported.", warning=True
+            )
+            return
+        self._save_destination_chosen = True
+        self._save_filename_widget.value = selected
+        if len(event.new) > 1:
+            self._save_file_selector.value = [selected]
 
     def _on_save_clicked(self, event: param.parameterized.Event) -> None:
         """Save current MTData to the selected format."""
@@ -1367,7 +1416,11 @@ class MTDataApp(param.Parameterized):
             self._set_status("⚠️ No data to save.", warning=True)
             return
 
-        output_path = Path(self._save_filename_widget.value.strip())
+        output_name = self._save_filename_widget.value.strip()
+        if not output_name or is_remote(output_name):
+            self._set_status("⚠️ Enter a local output filename.", warning=True)
+            return
+        output_path = Path(output_name)
         save_format = self._save_format_widget.value
 
         self._save_button.disabled = True
@@ -1844,7 +1897,15 @@ class MTDataApp(param.Parameterized):
             self._t_floor_widget,
             self._model_error_button,
             self._model_error_status,
+            pn.layout.Divider(),
+            pn.pane.Markdown("### Save"),
             self._save_format_widget,
+            pn.pane.Markdown(
+                "_Browse a local folder or select an existing file. "
+                "Saving to an existing file may overwrite it._",
+                styles={"color": "#777", "font-size": "0.8em"},
+            ),
+            self._save_file_selector,
             self._save_filename_widget,
             self._save_button,
             sizing_mode="stretch_width",
