@@ -2003,7 +2003,7 @@ class MTDataApp(param.Parameterized):
     def template(self) -> pn.template.FastListTemplate:
         """Full application: header, file-controls sidebar and tabbed main area."""
         return pn.template.FastListTemplate(
-            title="MT Data Loader",
+            title="MT Transfer Functions",
             sidebar=[self.sidebar],
             sidebar_width=420,
             main=[self.view],
