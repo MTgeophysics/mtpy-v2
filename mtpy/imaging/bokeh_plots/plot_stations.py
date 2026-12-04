@@ -49,7 +49,7 @@ class PlotStations(BokehPlotBase):
     ]
 
     bokeh_tile_provider = param.ObjectSelector(
-        default="CartoDB.Positron",
+        default="Esri.NatGeoWorldMap",
         objects=_TILE_PROVIDERS,
         doc="Tile basemap provider (xyzservices dot-notation key)",
     )
