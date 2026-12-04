@@ -103,6 +103,17 @@ SURVEY_LABEL_DATA: str = "data"
 SURVEY_LABEL_MODEL: str = "model"
 SURVEY_LABEL_CUSTOM: str = "Custom…"
 
+Z_ERROR_TYPES: tuple[str, ...] = (
+    "geometric_mean",
+    "arithmetic_mean",
+    "median",
+    "eigen",
+    "row",
+    "percent",
+    "absolute",
+)
+T_ERROR_TYPES: tuple[str, ...] = ("absolute", "percent")
+
 SUPPORTED_FILE_PATTERNS: dict[str, str] = {
     "All MT Files (*.edi *.xml *.avg *.z* *.h5 *.dat *.data)": "*.*",
     "EDI (*.edi)": "*.edi",
@@ -368,6 +379,81 @@ class MTDataApp(param.Parameterized):
             styles={"color": "#777", "font-size": "0.85em"},
         )
         self._crs_button.on_click(self._on_set_crs_clicked)
+
+        # ── Rotation of MTData ────────────────────────────────────────────
+        self._unrotated_mt_data = None  # MTData | None, copy taken before rotating
+        self._rotation_angle = 0.0  # cumulative rotation applied (deg)
+        self._rotate_angle_widget = pn.widgets.FloatInput(
+            name="Rotation angle (deg)",
+            value=0.0,
+            step=1.0,
+            start=-360.0,
+            end=360.0,
+            width=160,
+        )
+        self._rotate_button = pn.widgets.Button(
+            name="Rotate",
+            button_type="success",
+            width=100,
+            disabled=True,
+        )
+        self._rotate_undo_button = pn.widgets.Button(
+            name="Undo rotation",
+            button_type="warning",
+            width=120,
+            disabled=True,
+        )
+        self._rotate_status = pn.pane.Markdown(
+            "_No data loaded_",
+            styles={"color": "#777", "font-size": "0.85em"},
+        )
+        self._rotate_button.on_click(self._on_rotate_clicked)
+        self._rotate_undo_button.on_click(self._on_undo_rotation_clicked)
+
+        # ── Model errors ──────────────────────────────────────────────────
+        self._z_error_type_widget = pn.widgets.Select(
+            name="Impedance error type",
+            options=list(Z_ERROR_TYPES),
+            value="geometric_mean",
+            width=200,
+        )
+        self._z_error_value_widget = pn.widgets.FloatInput(
+            name="Impedance error value",
+            value=5.0,
+            start=0.0,
+            step=1.0,
+            width=200,
+        )
+        self._z_floor_widget = pn.widgets.Checkbox(
+            name="Impedance error floor", value=True
+        )
+        self._t_error_type_widget = pn.widgets.Select(
+            name="Tipper error type",
+            options=list(T_ERROR_TYPES),
+            value="absolute",
+            width=200,
+        )
+        self._t_error_value_widget = pn.widgets.FloatInput(
+            name="Tipper error value",
+            value=0.02,
+            start=0.0,
+            step=0.01,
+            width=200,
+        )
+        self._t_floor_widget = pn.widgets.Checkbox(
+            name="Tipper error floor", value=True
+        )
+        self._model_error_button = pn.widgets.Button(
+            name="Compute model error",
+            button_type="success",
+            width=200,
+            disabled=True,
+        )
+        self._model_error_status = pn.pane.Markdown(
+            "_No data loaded_",
+            styles={"color": "#777", "font-size": "0.85em"},
+        )
+        self._model_error_button.on_click(self._on_compute_model_error_clicked)
 
         self._selected_files_pane = pn.pane.Markdown(
             "_No files selected._", sizing_mode="stretch_width"
@@ -674,6 +760,8 @@ class MTDataApp(param.Parameterized):
             self._reset_button.disabled = False
             self._crs_button.disabled = False
             self._update_crs_status()
+            self._clear_rotation_state()
+            self._update_model_error_controls()
             if self._edit_table_toggle.value:
                 self._update_table_button.disabled = False
             self._update_station_table(mt_data)
@@ -696,6 +784,139 @@ class MTDataApp(param.Parameterized):
         self._crs_button.disabled = True
         self._update_crs_status()
         self._update_station_table(None)
+        self._clear_rotation_state()
+        self._update_model_error_controls()
+
+    def _clear_rotation_state(self) -> None:
+        """Drop the unrotated backup and sync the rotation controls to the data."""
+        self._unrotated_mt_data = None
+        self._rotation_angle = 0.0
+        has_data = self._mt_data is not None
+        self._rotate_button.disabled = not has_data
+        self._rotate_undo_button.disabled = True
+        if has_data:
+            self._rotate_status.object = "_Data not rotated_"
+        else:
+            self._rotate_status.object = "_No data loaded_"
+        self._rotate_status.styles = {"color": "#777", "font-size": "0.85em"}
+
+    def _set_rotate_status(self, message: str, level: str = "ok") -> None:
+        color = {"ok": "#1a6600", "warn": "#7a5200", "error": "#b00020"}[level]
+        self._rotate_status.object = message
+        self._rotate_status.styles = {"color": color, "font-size": "0.85em"}
+
+    def _push_data_to_views(self) -> None:
+        """Hand the current MTData to dependent apps after in-place changes."""
+        self._invalidate_strike_cache()
+        self._modeling_app.set_mt_data(self._mt_data)
+        self._tf_editor_app.set_mt_data(self._mt_data)
+
+    def _on_rotate_clicked(self, event: Any) -> None:
+        """Rotate the loaded MTData, keeping an unrotated copy for undo."""
+        if self._mt_data is None:
+            self._set_rotate_status("⚠️ No data loaded.", "warn")
+            return
+
+        angle = self._rotate_angle_widget.value
+        if angle is None:
+            self._set_rotate_status("⚠️ Please enter a rotation angle.", "warn")
+            return
+        angle = float(angle)
+
+        try:
+            if self._unrotated_mt_data is None:
+                self._unrotated_mt_data = self._mt_data.copy()
+            self._mt_data.rotate(angle, inplace=True)
+        except Exception as exc:
+            self._set_rotate_status(f"❌ Error: {type(exc).__name__}: {exc}", "error")
+            # A failed rotation may leave data partially rotated; restore it.
+            if self._unrotated_mt_data is not None:
+                self._restore_unrotated()
+            return
+
+        self._rotation_angle += angle
+        self._rotate_undo_button.disabled = False
+        self._push_data_to_views()
+        self._set_rotate_status(
+            f"✅ Rotated by {angle:g}° (total {self._rotation_angle:g}° from original)."
+        )
+        self._set_status(
+            f"✅ Rotated data by {angle:g}° " f"(total {self._rotation_angle:g}°).",
+            notify=True,
+        )
+
+    def _restore_unrotated(self) -> None:
+        """Swap the unrotated backup back in as the active MTData."""
+        self._mt_data = self._unrotated_mt_data
+        self._unrotated_mt_data = None
+        self._rotation_angle = 0.0
+        self._rotate_undo_button.disabled = True
+        self._push_data_to_views()
+        self._update_station_table(self._mt_data)
+
+    def _on_undo_rotation_clicked(self, event: Any) -> None:
+        """Restore the MTData as it was before any rotation."""
+        if self._unrotated_mt_data is None:
+            self._set_rotate_status("⚠️ Nothing to undo.", "warn")
+            return
+        self._restore_unrotated()
+        self._set_rotate_status("↩️ Rotation undone; original data restored.")
+        self._set_status("↩️ Rotation undone.", notify=True)
+
+    def _update_model_error_controls(self) -> None:
+        """Enable the model-error controls only while data is loaded."""
+        has_data = self._mt_data is not None
+        self._model_error_button.disabled = not has_data
+        if not has_data:
+            self._model_error_status.object = "_No data loaded_"
+            self._model_error_status.styles = {"color": "#777", "font-size": "0.85em"}
+
+    def _set_model_error_status(self, message: str, level: str = "ok") -> None:
+        color = {"ok": "#1a6600", "warn": "#7a5200", "error": "#b00020"}[level]
+        self._model_error_status.object = message
+        self._model_error_status.styles = {"color": color, "font-size": "0.85em"}
+
+    def _on_compute_model_error_clicked(self, event: Any) -> None:
+        """Compute impedance and tipper model errors for every station."""
+        if self._mt_data is None:
+            self._set_model_error_status("⚠️ No data loaded.", "warn")
+            return
+
+        z_value = self._z_error_value_widget.value
+        t_value = self._t_error_value_widget.value
+        if z_value is None or t_value is None:
+            self._set_model_error_status("⚠️ Please enter error values.", "warn")
+            return
+
+        self._model_error_button.disabled = True
+        self._set_model_error_status("⏳ Computing model errors…", "warn")
+        try:
+            self._mt_data.compute_model_errors(
+                z_error_value=float(z_value),
+                z_error_type=self._z_error_type_widget.value,
+                z_floor=bool(self._z_floor_widget.value),
+                t_error_value=float(t_value),
+                t_error_type=self._t_error_type_widget.value,
+                t_floor=bool(self._t_floor_widget.value),
+            )
+        except Exception as exc:
+            self._set_model_error_status(
+                f"❌ Error: {type(exc).__name__}: {exc}", "error"
+            )
+            return
+        finally:
+            self._model_error_button.disabled = self._mt_data is None
+
+        self._push_data_to_views()
+        z_err = self._mt_data.z_model_error
+        t_err = self._mt_data.t_model_error
+        self._set_model_error_status(
+            f"✅ Model errors computed — Z: {z_err.error_type}, "
+            f"{z_err.error_value:g}, floor={z_err.floor}; "
+            f"Tipper: {t_err.error_type}, {t_err.error_value:g}, "
+            f"floor={t_err.floor}."
+        )
+        self._set_status("✅ Model errors computed.", notify=True)
 
     def _update_crs_status(self) -> None:
         """Show the datum CRS stored on the current MTData object."""
@@ -730,6 +951,8 @@ class MTDataApp(param.Parameterized):
         self._crs_button.disabled = True
         self._update_crs_status()
         self._crs_widget.value = ""
+        self._clear_rotation_state()
+        self._update_model_error_controls()
 
     def _on_set_crs_clicked(self, event: param.parameterized.Event) -> None:
         """Set the CRS (EPSG code) on the loaded MTData object."""
@@ -1587,7 +1810,40 @@ class MTDataApp(param.Parameterized):
             ),
             self._crs_status,
             pn.layout.Divider(),
-            pn.pane.Markdown("### Save"),
+            pn.pane.Markdown(
+                "### Rotate Data",
+                styles={"font-size": "0.95em"},
+            ),
+            pn.pane.Markdown(
+                "_Rotate the impedance and tipper of all stations by the given angle "
+                "(degrees, clockwise). Rotations accumulate; an unrotated copy is "
+                "kept so you can undo._",
+                styles={"color": "#777", "font-size": "0.8em"},
+            ),
+            pn.Row(
+                self._rotate_angle_widget,
+                self._rotate_button,
+                self._rotate_undo_button,
+                sizing_mode="stretch_width",
+            ),
+            self._rotate_status,
+            pn.layout.Divider(),
+            pn.pane.Markdown("### Model Errors", styles={"font-size": "0.95em"}),
+            pn.pane.Markdown(
+                "_Values of 1 or more are treated as percent (5 → 5%). Computing "
+                "overwrites existing model errors for all stations._",
+                styles={"color": "#777", "font-size": "0.8em"},
+            ),
+            pn.pane.Markdown("**Impedance**", styles={"font-size": "0.9em"}),
+            self._z_error_type_widget,
+            self._z_error_value_widget,
+            self._z_floor_widget,
+            pn.pane.Markdown("**Tipper**", styles={"font-size": "0.9em"}),
+            self._t_error_type_widget,
+            self._t_error_value_widget,
+            self._t_floor_widget,
+            self._model_error_button,
+            self._model_error_status,
             self._save_format_widget,
             self._save_filename_widget,
             self._save_button,

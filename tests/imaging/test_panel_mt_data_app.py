@@ -1994,3 +1994,199 @@ def test_template_has_sidebar_and_tabs():
     assert isinstance(template, pn.template.FastListTemplate)
     assert len(template.sidebar) == 1
     assert len(template.main) == 1
+
+
+# ── Rotation ──────────────────────────────────────────────────────────────────
+
+
+def _app_with_real_data() -> MTDataApp:
+    from mt_metadata import TF_EDI_CGG
+
+    from mtpy import MT
+
+    mt = MT(TF_EDI_CGG)
+    mt.read()
+    data = MTData()
+    data.add_stations([mt])
+    app = _make_app()
+    app._complete_load(data)
+    return app
+
+
+def _first_z(mt_data):
+    return mt_data.get_station(mt_data.station_paths[0], as_mt=True).Z.z.copy()
+
+
+@pytest.mark.plotting
+def test_rotate_controls_disabled_before_load():
+    app = _make_app()
+    assert app._rotate_button.disabled is True
+    assert app._rotate_undo_button.disabled is True
+
+
+@pytest.mark.plotting
+def test_rotate_without_data_warns():
+    app = _make_app()
+    app._on_rotate_clicked(None)
+    assert "No data loaded" in app._rotate_status.object
+
+
+@pytest.mark.plotting
+def test_rotate_sidebar_section_after_crs():
+    app = _make_app()
+    objs = list(app.sidebar.objects)
+    assert app._rotate_button in app.sidebar.select(pn.widgets.Button)
+    crs_idx = objs.index(app._crs_status)
+    rotate_row = next(o for o in objs if app._rotate_button in o.select())
+    assert objs.index(rotate_row) > crs_idx
+
+
+@pytest.mark.plotting
+def test_rotate_and_undo_restore_original_data():
+    import numpy as np
+
+    app = _app_with_real_data()
+    assert app._rotate_button.disabled is False
+    original = _first_z(app._mt_data)
+
+    app._rotate_angle_widget.value = 30.0
+    app._on_rotate_clicked(None)
+    rotated = _first_z(app._mt_data)
+    assert not np.allclose(rotated, original)
+    assert app._rotation_angle == pytest.approx(30.0)
+    assert "30" in app._rotate_status.object
+    assert app._rotate_undo_button.disabled is False
+    assert app._unrotated_mt_data is not None
+
+    # rotations accumulate and the backup stays the original
+    app._on_rotate_clicked(None)
+    assert app._rotation_angle == pytest.approx(60.0)
+    assert np.allclose(_first_z(app._unrotated_mt_data), original)
+
+    app._on_undo_rotation_clicked(None)
+    assert np.allclose(_first_z(app._mt_data), original)
+    assert app._unrotated_mt_data is None
+    assert app._rotation_angle == 0.0
+    assert app._rotate_undo_button.disabled is True
+    assert "undone" in app._rotate_status.object
+
+
+@pytest.mark.plotting
+def test_rotate_invalidates_strike_cache_and_updates_editor():
+    app = _app_with_real_data()
+    app._strike_cache = object()
+    app._rotate_angle_widget.value = 10.0
+    app._on_rotate_clicked(None)
+    assert app._strike_cache is None
+
+
+@pytest.mark.plotting
+def test_failed_rotation_restores_data(monkeypatch):
+    import numpy as np
+
+    app = _app_with_real_data()
+    original = _first_z(app._mt_data)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("bad rotate")
+
+    monkeypatch.setattr(app._mt_data, "rotate", boom)
+    app._on_rotate_clicked(None)
+
+    assert "bad rotate" in app._rotate_status.object
+    assert np.allclose(_first_z(app._mt_data), original)
+    assert app._rotation_angle == 0.0
+
+
+@pytest.mark.plotting
+def test_undo_without_rotation_warns():
+    app = _app_with_real_data()
+    app._on_undo_rotation_clicked(None)
+    assert "Nothing to undo" in app._rotate_status.object
+
+
+@pytest.mark.plotting
+def test_reset_and_new_load_clear_rotation_backup():
+    app = _app_with_real_data()
+    app._rotate_angle_widget.value = 20.0
+    app._on_rotate_clicked(None)
+    app._on_reset_clicked(None)
+    assert app._unrotated_mt_data is None
+    assert app._rotate_button.disabled is True
+    assert app._rotate_undo_button.disabled is True
+
+    app = _app_with_real_data()
+    app._on_rotate_clicked(None)
+    app._complete_load(app._mt_data.copy())
+    assert app._unrotated_mt_data is None
+    assert app._rotation_angle == 0.0
+
+
+# ── Model errors ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.plotting
+def test_model_error_controls_disabled_before_load():
+    app = _make_app()
+    assert app._model_error_button.disabled is True
+    app._on_compute_model_error_clicked(None)
+    assert "No data loaded" in app._model_error_status.object
+
+
+@pytest.mark.plotting
+def test_model_error_sidebar_section_after_rotation():
+    app = _make_app()
+    objs = list(app.sidebar.objects)
+    assert objs.index(app._model_error_status) > objs.index(app._rotate_status)
+    assert app._model_error_button in app.sidebar.select(pn.widgets.Button)
+    assert list(app._t_error_type_widget.options) == ["absolute", "percent"]
+
+
+@pytest.mark.plotting
+def test_compute_model_error_uses_widget_values():
+    import numpy as np
+
+    app = _app_with_real_data()
+    assert app._model_error_button.disabled is False
+
+    app._z_error_type_widget.value = "percent"
+    app._z_error_value_widget.value = 10.0
+    app._z_floor_widget.value = False
+    app._t_error_type_widget.value = "percent"
+    app._t_error_value_widget.value = 5.0
+    app._t_floor_widget.value = False
+    app._on_compute_model_error_clicked(None)
+
+    z_err = app._mt_data.z_model_error
+    t_err = app._mt_data.t_model_error
+    assert (z_err.error_type, z_err.error_value, z_err.floor) == ("percent", 0.1, False)
+    assert (t_err.error_type, t_err.error_value, t_err.floor) == (
+        "percent",
+        0.05,
+        False,
+    )
+    assert "Model errors computed" in app._model_error_status.object
+
+    mt_obj = app._mt_data.get_station(app._mt_data.station_paths[0], as_mt=True)
+    assert np.any(mt_obj.impedance_model_error != 0)
+    assert app._model_error_button.disabled is False
+
+
+@pytest.mark.plotting
+def test_compute_model_error_failure_reports_error(monkeypatch):
+    app = _app_with_real_data()
+
+    def boom(**kwargs):
+        raise RuntimeError("bad errors")
+
+    monkeypatch.setattr(app._mt_data, "compute_model_errors", boom)
+    app._on_compute_model_error_clicked(None)
+    assert "bad errors" in app._model_error_status.object
+    assert app._model_error_button.disabled is False
+
+
+@pytest.mark.plotting
+def test_reset_disables_model_error_button():
+    app = _app_with_real_data()
+    app._on_reset_clicked(None)
+    assert app._model_error_button.disabled is True
