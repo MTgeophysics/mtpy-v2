@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 
 import numpy as np
+import param
 from bokeh.io import show as bokeh_show
 from bokeh.layouts import Column, gridplot
 from bokeh.models import (
@@ -20,40 +21,43 @@ from bokeh.models import (
 from bokeh.plotting import figure
 
 from mtpy.core import Z
+from mtpy.imaging.bokeh_plots.bokeh_plot_base import BOKEH_PALETTE_NAMES
 from mtpy.imaging.bokeh_plots.bokeh_plot_base_maps import BokehPlotBaseMaps
 
 
 class PlotResPhaseMaps(BokehPlotBaseMaps):
     """Plot apparent resistivity and phase maps for a target period using Bokeh."""
 
-    def __init__(self, mt_data, **kwargs):
-        super().__init__(**kwargs)
+    plot_period = param.Number(
+        default=1.0,
+        bounds=(0, None),
+        inclusive_bounds=(False, True),
+        doc="Plot period (s)",
+    )
+    map_units = param.ObjectSelector(
+        default="deg", objects=["deg", "m", "km"], doc="Map coordinate units"
+    )
+    res_cmap = param.ObjectSelector(
+        default="rainbow_r", objects=BOKEH_PALETTE_NAMES, doc="Resistivity palette"
+    )
+    phase_cmap = param.ObjectSelector(
+        default="rainbow", objects=BOKEH_PALETTE_NAMES, doc="Phase palette"
+    )
 
-        self.mt_data = mt_data
-        self._interpolated_mt_data_cache = None
-        self._interpolated_mt_data_cache_period = None
+    plot_xx = param.Boolean(default=False, doc="Plot xx component")
+    plot_xy = param.Boolean(default=True, doc="Plot xy component")
+    plot_yx = param.Boolean(default=True, doc="Plot yx component")
+    plot_yy = param.Boolean(default=False, doc="Plot yy component")
+    plot_det = param.Boolean(default=False, doc="Plot determinant")
+    plot_resistivity = param.Boolean(default=True, doc="Plot resistivity row")
+    plot_phase = param.Boolean(default=True, doc="Plot phase row")
+    plot_stations = param.Boolean(default=True, doc="Plot station markers")
 
-        self.map_units = "deg"
-        self.scale = 1
-        self.res_cmap = "rainbow_r"
-        self.phase_cmap = "rainbow"
-        self.plot_period = 1
+    marker_color = param.Color(default="#000000", doc="Station marker color")
+    marker_size = param.Integer(default=8, bounds=(1, 50), doc="Marker size (px)")
 
-        self.plot_xx = False
-        self.plot_xy = True
-        self.plot_yx = True
-        self.plot_yy = False
-        self.plot_det = False
-
-        self.plot_resistivity = True
-        self.plot_phase = True
-
-        self.plot_stations = True
-
-        self.marker_color = "#000000"
-        self.marker_size = 8
-
-        self.cmap_limits = {
+    cmap_limits = param.Dict(
+        default={
             "res_xx": (-1, 2),
             "res_xy": (0, 3),
             "res_yx": (0, 3),
@@ -64,7 +68,30 @@ class PlotResPhaseMaps(BokehPlotBaseMaps):
             "phase_yx": (0, 100),
             "phase_yy": (-180, 180),
             "phase_det": (0, 100),
-        }
+        },
+        doc="Color limits per component (log10 resistivity, phase in degrees)",
+    )
+    res_limits = param.Parameter(
+        default=None,
+        doc="log10 resistivity color limits (min, max) applied to all components",
+    )
+    phase_limits = param.Parameter(
+        default=None,
+        doc="Phase color limits (min, max) applied to all components",
+    )
+
+    def __init__(self, mt_data, **kwargs):
+        super().__init__(**kwargs)
+
+        self.mt_data = mt_data
+        self._interpolated_mt_data_cache = None
+        self._interpolated_mt_data_cache_period = None
+
+        self._update_map_units(set_cell_size="cell_size" not in kwargs)
+        if self.res_limits is not None:
+            self._apply_limits("res_", self.res_limits)
+        if self.phase_limits is not None:
+            self._apply_limits("phase_", self.phase_limits)
 
         self.label_dict = {
             "res_xx": "ρxx [Ω m]",
@@ -84,27 +111,35 @@ class PlotResPhaseMaps(BokehPlotBaseMaps):
         self.figures = {}
         self.renderers = {}
 
-        for key, value in kwargs.items():
-            setattr(self, key, value)
-
         if self.show_plot:
             self.plot(show=True)
 
-    @property
-    def map_units(self):
-        return self._map_units
+    @param.depends("map_units", watch=True)
+    def _update_map_units(self, set_cell_size=True):
+        """Update the coordinate scale (and default cell size) for the units."""
 
-    @map_units.setter
-    def map_units(self, value):
-        self._map_units = value
-        if value in ["km"]:
-            self.scale = 1.0 / 1000
-            self.cell_size = 0.2
-        elif value in ["m"]:
-            self.scale = 1.0
-            self.cell_size = 200
-        else:
-            self.scale = 1.0
+        self.scale = 1.0 / 1000 if self.map_units == "km" else 1.0
+        if set_cell_size is True:
+            if self.map_units == "km":
+                self.cell_size = 0.2
+            elif self.map_units == "m":
+                self.cell_size = 200
+
+    def _apply_limits(self, prefix, limits):
+        new_limits = dict(self.cmap_limits)
+        for cc in ["xx", "xy", "yx", "yy", "det"]:
+            new_limits[f"{prefix}{cc}"] = tuple(float(v) for v in limits)
+        self.cmap_limits = new_limits
+
+    @param.depends("res_limits", watch=True)
+    def _update_res_limits(self):
+        if self.res_limits is not None:
+            self._apply_limits("res_", self.res_limits)
+
+    @param.depends("phase_limits", watch=True)
+    def _update_phase_limits(self):
+        if self.phase_limits is not None:
+            self._apply_limits("phase_", self.phase_limits)
 
     def _require_bokeh(self):
         if (
@@ -425,7 +460,6 @@ class PlotResPhaseMaps(BokehPlotBaseMaps):
         for comp, subplot in subplot_numbers.items():
             if subplot is None:
                 continue
-                continue
 
             nr, nc, nindex = subplot
             row_idx = int((nindex - 1) // nc)
@@ -493,65 +527,14 @@ class PlotResPhaseMaps(BokehPlotBaseMaps):
             ) from exc
 
         palette_options = list(self.palette_options.keys())
+        res_xy = self.cmap_limits.get("res_xy", (0.0, 3.0))
+        phase_xy = self.cmap_limits.get("phase_xy", (0.0, 100.0))
 
-        active_components = [
-            comp
-            for comp in ["xx", "xy", "yx", "yy", "det"]
-            if getattr(self, f"plot_{comp}")
-        ]
-        active_rows = []
-        if self.plot_resistivity:
-            active_rows.append("Resistivity")
-        if self.plot_phase:
-            active_rows.append("Phase")
-
-        w_period = pn.widgets.NumberInput(
+        w_period = pn.widgets.FloatInput(
             name="Plot Period (s)",
             value=float(self.plot_period),
-            step=0.1,
+            start=1e-8,
             width=160,
-        )
-        w_components = pn.widgets.CheckButtonGroup(
-            name="Components",
-            options=["xx", "xy", "yx", "yy", "det"],
-            value=active_components,
-        )
-        w_rows = pn.widgets.CheckBoxGroup(
-            name="Rows",
-            options=["Resistivity", "Phase"],
-            value=active_rows,
-            inline=True,
-        )
-        w_res_palette = pn.widgets.Select(
-            name="Resistivity Palette",
-            value=(self.res_cmap if self.res_cmap in palette_options else "turbo"),
-            options=palette_options,
-            width=170,
-        )
-        w_phase_palette = pn.widgets.Select(
-            name="Phase Palette",
-            value=(self.phase_cmap if self.phase_cmap in palette_options else "turbo"),
-            options=palette_options,
-            width=170,
-        )
-        w_res_limits = pn.widgets.RangeSlider(
-            name="Resistivity Limits",
-            start=-2.0,
-            end=4.0,
-            value=tuple(self.cmap_limits.get("res_xy", (0.0, 3.0))),
-            step=0.1,
-            width=240,
-        )
-        w_phase_limits = pn.widgets.RangeSlider(
-            name="Phase Limits",
-            start=-180.0,
-            end=180.0,
-            value=tuple(self.cmap_limits.get("phase_xy", (0.0, 100.0))),
-            step=1.0,
-            width=240,
-        )
-        w_plot_stations = pn.widgets.Checkbox(
-            name="Plot Stations", value=bool(self.plot_stations)
         )
         w_map_units = pn.widgets.Select(
             name="Map Units",
@@ -559,69 +542,132 @@ class PlotResPhaseMaps(BokehPlotBaseMaps):
             options=["deg", "m", "km"],
             width=120,
         )
-        refresh_btn = pn.widgets.Button(
-            name="Refresh",
-            button_type="success",
-            width=120,
+        w_resistivity = pn.widgets.Checkbox(
+            name="Resistivity", value=self.plot_resistivity
+        )
+        w_phase = pn.widgets.Checkbox(name="Phase", value=self.plot_phase)
+        w_comps = {
+            comp: pn.widgets.Checkbox(name=comp, value=getattr(self, f"plot_{comp}"))
+            for comp in ["xx", "xy", "yx", "yy", "det"]
+        }
+        w_res_palette = pn.widgets.Select(
+            name="Resistivity Palette",
+            value=self.res_cmap,
+            options=palette_options,
+            width=170,
+        )
+        w_phase_palette = pn.widgets.Select(
+            name="Phase Palette",
+            value=self.phase_cmap,
+            options=palette_options,
+            width=170,
+        )
+        w_res_limits = pn.widgets.RangeSlider(
+            name="Resistivity Limits",
+            start=-2.0,
+            end=4.0,
+            value=tuple(float(v) for v in res_xy),
+            step=0.1,
+            width=240,
+        )
+        w_phase_limits = pn.widgets.RangeSlider(
+            name="Phase Limits",
+            start=-180.0,
+            end=180.0,
+            value=tuple(float(v) for v in phase_xy),
+            step=1.0,
+            width=240,
+        )
+        w_plot_stations = pn.widgets.Checkbox(
+            name="Plot Stations", value=bool(self.plot_stations)
+        )
+        w_marker_size = pn.widgets.IntSlider(
+            name="Marker Size", value=self.marker_size, start=1, end=50, width=170
+        )
+        w_marker_color = pn.widgets.ColorPicker(
+            name="Marker Color", value=self.marker_color, width=170
         )
 
-        status = pn.pane.Markdown(
-            "_Adjust controls and click **Refresh** to update the map._",
-            styles={"color": "#555"},
-        )
+        widgets = {
+            "plot_period": w_period,
+            "map_units": w_map_units,
+            "plot_resistivity": w_resistivity,
+            "plot_phase": w_phase,
+            "res_cmap": w_res_palette,
+            "phase_cmap": w_phase_palette,
+            "res_limits": w_res_limits,
+            "phase_limits": w_phase_limits,
+            "plot_stations": w_plot_stations,
+            "marker_size": w_marker_size,
+            "marker_color": w_marker_color,
+        }
+        widgets.update({f"plot_{comp}": w for comp, w in w_comps.items()})
+        for parameter, widget in widgets.items():
+            widget.link(self, value=parameter, bidirectional=True)
+
+        status = pn.pane.Markdown("", styles={"color": "#555"})
         plot_pane = pn.pane.Bokeh(sizing_mode="stretch_width")
 
-        def _refresh(_event=None):
-            self.plot_period = float(w_period.value)
-            self.plot_resistivity = "Resistivity" in list(w_rows.value)
-            self.plot_phase = "Phase" in list(w_rows.value)
-            selected_components = set(w_components.value)
-            for comp in ["xx", "xy", "yx", "yy", "det"]:
-                setattr(self, f"plot_{comp}", comp in selected_components)
+        def _refresh(*events):
+            try:
+                layout = self.plot(show=False)
+            except Exception as exc:
+                self.logger.exception("Failed to render res/phase map")
+                status.object = f"❌ Plot Error: `{type(exc).__name__}: {exc}`"
+                status.styles = {"color": "#a00000"}
+                plot_pane.object = None
+                return
 
-            self.res_cmap = str(w_res_palette.value)
-            self.phase_cmap = str(w_phase_palette.value)
-            res_limits = tuple(float(value) for value in w_res_limits.value)
-            phase_limits = tuple(float(value) for value in w_phase_limits.value)
-            for comp in ["res_xx", "res_xy", "res_yx", "res_yy", "res_det"]:
-                self.cmap_limits[comp] = res_limits
-            for comp in ["phase_xx", "phase_xy", "phase_yx", "phase_yy", "phase_det"]:
-                self.cmap_limits[comp] = phase_limits
-            self.plot_stations = bool(w_plot_stations.value)
-            self.map_units = str(w_map_units.value)
-
-            layout = self.plot(show=False)
             plot_pane.object = layout
-
             if layout is None:
                 status.object = "⚠️ No mappable data for the current control selection."
                 status.styles = {"color": "#7a5200"}
             else:
-                status.object = "✅ Map rendered."
-                status.styles = {"color": "#1a6600"}
+                status.object = ""
 
-        refresh_btn.on_click(_refresh)
+        # Registered after the class-level watchers so limits/units are
+        # already applied when the plot is redrawn.
+        self.param.watch(_refresh, list(widgets))
+        self._panel_refresh = _refresh
         _refresh()
 
-        controls = pn.Row(
-            pn.Column(
-                w_period,
-                w_map_units,
-                w_rows,
-                w_components,
-                width=320,
-                margin=(0, 20, 0, 0),
+        controls = pn.Card(
+            pn.Row(
+                pn.Column(
+                    pn.pane.Markdown("**Data**"),
+                    w_period,
+                    w_map_units,
+                    w_resistivity,
+                    w_phase,
+                    width=200,
+                    margin=(0, 16, 0, 0),
+                ),
+                pn.Column(
+                    pn.pane.Markdown("**Components**"),
+                    *w_comps.values(),
+                    width=120,
+                    margin=(0, 16, 0, 0),
+                ),
+                pn.Column(
+                    pn.pane.Markdown("**Color**"),
+                    pn.Row(w_res_palette, w_phase_palette),
+                    w_res_limits,
+                    w_phase_limits,
+                    width=400,
+                    margin=(0, 16, 0, 0),
+                ),
+                pn.Column(
+                    pn.pane.Markdown("**Stations**"),
+                    w_plot_stations,
+                    w_marker_size,
+                    w_marker_color,
+                    width=200,
+                ),
+                align="start",
             ),
-            pn.Column(
-                w_res_palette,
-                w_phase_palette,
-                w_res_limits,
-                w_phase_limits,
-                w_plot_stations,
-                refresh_btn,
-                width=260,
-            ),
-            sizing_mode="fixed",
+            title="Plot options",
+            collapsed=False,
+            width=1100,
         )
 
         return pn.Column(controls, status, plot_pane, sizing_mode="stretch_width")

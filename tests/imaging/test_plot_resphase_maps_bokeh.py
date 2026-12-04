@@ -10,6 +10,7 @@ from mt_metadata import TF_EDI_CGG
 from mtpy import MT
 from mtpy.core import MTData
 
+
 pytestmark = pytest.mark.plotting
 
 
@@ -280,9 +281,51 @@ class TestPlotResPhaseMapsPanel:
             w.name for w in self._find_widgets(panel_obj, pn.widgets.RangeSlider)
         }
         assert "Plot Stations" in checkbox_names
-        assert any(("Refresh" in (b.name or "")) for b in button_widgets)
+        assert not button_widgets
 
-    def test_panel_refresh_updates_plotter_parameters(
+    def test_panel_options_in_wide_card(
+        self, bokeh_plot_resphase_maps_class, mt_data_tree
+    ):
+        import panel as pn
+
+        plotter = bokeh_plot_resphase_maps_class(mt_data_tree, show_plot=False)
+        card = plotter.panel()[0]
+
+        assert isinstance(card, pn.Card)
+        assert card.title == "Plot options"
+        assert card.width >= 1000
+
+    def test_param_changes_replot_without_refresh(
+        self, bokeh_plot_resphase_maps_class, mt_data_tree
+    ):
+        plotter = bokeh_plot_resphase_maps_class(mt_data_tree, show_plot=False)
+        plotter.panel()
+        assert set(plotter.figures) == {
+            "res_xy",
+            "res_yx",
+            "phase_xy",
+            "phase_yx",
+        }
+
+        plotter.plot_phase = False
+        assert set(plotter.figures) == {"res_xy", "res_yx"}
+
+        plotter.plot_det = True
+        assert "res_det" in plotter.figures
+
+        plotter.res_cmap = "magma_r"
+        mapper = plotter.renderers["res_xy"][0].glyph.color_mapper
+        assert list(mapper.palette) == list(plotter.palette_options["magma_r"])
+
+        plotter.res_limits = (-1.0, 2.0)
+        assert plotter.cmap_limits["res_yx"] == (-1.0, 2.0)
+        mapper = plotter.renderers["res_xy"][0].glyph.color_mapper
+        assert (mapper.low, mapper.high) == (-1.0, 2.0)
+
+        plotter.plot_stations = False
+        assert len(plotter.renderers["res_xy"]) == 1
+
+    def test_widgets_update_plotter_parameters(
         self, bokeh_plot_resphase_maps_class, mt_data_tree
     ):
         import panel as pn
@@ -290,82 +333,32 @@ class TestPlotResPhaseMapsPanel:
         plotter = bokeh_plot_resphase_maps_class(mt_data_tree, show_plot=False)
         panel_obj = plotter.panel()
 
-        period_widget = [
-            w
-            for w in panel_obj.select()
-            if getattr(w, "name", "") == "Plot Period (s)" and hasattr(w, "value")
-        ][0]
-        map_units_widget = [
-            w
-            for w in self._find_widgets(panel_obj, pn.widgets.Select)
-            if w.name == "Map Units"
-        ][0]
-        res_palette_widget = [
-            w
-            for w in self._find_widgets(panel_obj, pn.widgets.Select)
-            if w.name == "Resistivity Palette"
-        ][0]
-        phase_palette_widget = [
-            w
-            for w in self._find_widgets(panel_obj, pn.widgets.Select)
-            if w.name == "Phase Palette"
-        ][0]
-        res_limits_widget = [
-            w
-            for w in self._find_widgets(panel_obj, pn.widgets.RangeSlider)
-            if w.name == "Resistivity Limits"
-        ][0]
-        phase_limits_widget = [
-            w
-            for w in self._find_widgets(panel_obj, pn.widgets.RangeSlider)
-            if w.name == "Phase Limits"
-        ][0]
-        station_widget = [
-            w
-            for w in self._find_widgets(panel_obj, pn.widgets.Checkbox)
-            if w.name == "Plot Stations"
-        ][0]
-        component_widget = [
-            w
-            for w in self._find_widgets(panel_obj, pn.widgets.CheckButtonGroup)
-            if w.name == "Components"
-        ][0]
-        rows_widget = [
-            w
-            for w in self._find_widgets(panel_obj, pn.widgets.CheckBoxGroup)
-            if w.name == "Rows"
-        ][0]
-        refresh_btn = [
-            w
-            for w in self._find_widgets(panel_obj, pn.widgets.Button)
-            if "Refresh" in (w.name or "")
-        ][0]
+        def find(widget_type, name):
+            return [
+                w for w in self._find_widgets(panel_obj, widget_type) if w.name == name
+            ][0]
 
-        period_widget.value = 10.0
-        map_units_widget.value = "km"
-        res_palette_widget.value = "magma"
-        phase_palette_widget.value = "viridis"
-        res_limits_widget.value = (-1.0, 2.0)
-        phase_limits_widget.value = (10.0, 80.0)
-        station_widget.value = False
-        component_widget.value = ["xy"]
-        rows_widget.value = ["Resistivity"]
-
-        refresh_btn.clicks = refresh_btn.clicks + 1
+        find(pn.widgets.FloatInput, "Plot Period (s)").value = 10.0
+        find(pn.widgets.Select, "Map Units").value = "km"
+        find(pn.widgets.Select, "Resistivity Palette").value = "magma"
+        find(pn.widgets.Select, "Phase Palette").value = "viridis"
+        find(pn.widgets.RangeSlider, "Resistivity Limits").value = (-1.0, 2.0)
+        find(pn.widgets.RangeSlider, "Phase Limits").value = (10.0, 80.0)
+        find(pn.widgets.Checkbox, "Plot Stations").value = False
+        find(pn.widgets.Checkbox, "yx").value = False
+        find(pn.widgets.Checkbox, "Phase").value = False
 
         assert plotter.plot_period == pytest.approx(10.0)
         assert plotter.map_units == "km"
-        assert str(plotter.res_cmap).lower() == "magma"
-        assert str(plotter.phase_cmap).lower() == "viridis"
+        assert plotter.scale == pytest.approx(1e-3)
+        assert plotter.res_cmap == "magma"
+        assert plotter.phase_cmap == "viridis"
         assert plotter.cmap_limits["res_xy"] == (-1.0, 2.0)
-        assert plotter.cmap_limits["phase_xy"] == (10.0, 80.0)
-        assert plotter.cmap_limits["res_yx"] == (-1.0, 2.0)
         assert plotter.cmap_limits["phase_det"] == (10.0, 80.0)
         assert plotter.plot_stations is False
-        assert plotter.plot_xy is True
         assert plotter.plot_yx is False
-        assert plotter.plot_resistivity is True
         assert plotter.plot_phase is False
+        assert set(plotter.figures) == {"res_xy"}
 
     def test_servable_returns_viewable(
         self, bokeh_plot_resphase_maps_class, mt_data_tree
