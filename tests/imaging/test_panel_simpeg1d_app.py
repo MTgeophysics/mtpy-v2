@@ -150,6 +150,15 @@ def test_forward_response_matches_layered_earth_solution():
     np.testing.assert_allclose(halfspace[:, 0], 100.0)
     np.testing.assert_allclose(halfspace[:, 1] + 180.0, 45.0)
 
+    with np.errstate(over="raise"):
+        deep = _layered_forward_response(
+            np.r_[frequencies, 10000.0],
+            [100.0] * 4,
+            [100.0, np.sqrt(1e7), 100000.0],
+        )
+    np.testing.assert_allclose(deep[:, 0], 100.0)
+    np.testing.assert_allclose(deep[:, 1] + 180.0, 45.0)
+
     omega = 2 * np.pi * frequencies
     z_top = np.sqrt(1j * omega * mu_0 * 10.0)
     z_bottom = np.sqrt(1j * omega * mu_0 * 100.0)
@@ -198,7 +207,9 @@ def test_manual_model_updates_response_without_inversion(
     assert app._model_plot.object.select_one(PointDrawTool) is not None
     assert app._model_plot.object.x_range.start == 0.1
     assert app._model_plot.object.x_range.end == 10000
-    np.testing.assert_allclose(app._manual_interfaces, [500.0, 1250.0, 2375.0])
+    np.testing.assert_allclose(
+        app._manual_interfaces, [100.0, np.sqrt(100.0 * 100000.0), 100000.0]
+    )
     np.testing.assert_allclose(app._manual_response_source.data["res"], 100.0)
 
     rho_data = dict(app._manual_rho_source.data)
@@ -238,13 +249,73 @@ def test_manual_model_updates_response_without_inversion(
     app._manual_layers_widget.value = 3
     app._manual_thickness_widget.value = 100.0
     app._on_reset_model_clicked()
-    np.testing.assert_allclose(app._manual_interfaces, [100.0, 250.0])
+    np.testing.assert_allclose(app._manual_interfaces, [100.0, 100000.0])
+    app._manual_layers_widget.value = 4
+    app._manual_thickness_widget.value = 250.0
+    app._on_reset_model_clicked()
+    np.testing.assert_allclose(app._manual_interfaces, [250.0, 5000.0, 100000.0])
+    app._manual_thickness_widget.value = 100000.0
+    app._on_reset_model_clicked()
+    assert "less than model depth" in app._status.object
+    np.testing.assert_allclose(app._manual_interfaces, [250.0, 5000.0, 100000.0])
+    app._manual_layers_widget.value = 2
+    assert app._manual_thickness_widget.disabled
+    app._on_reset_model_clicked()
+    np.testing.assert_allclose(app._manual_interfaces, [100000.0])
     app._manual_layers_widget.value = 1
     app._on_reset_model_clicked()
     assert app._source.selected.indices == [1]
     assert len(app._manual_resistivity) == 1
     assert len(app._manual_interfaces) == 0
+    assert max(app._manual_model_source.data["y"]) == 100.0
     np.testing.assert_allclose(app._manual_response_source.data["res"], 100.0)
+
+
+@pytest.mark.plotting
+def test_forward_model_depth_controls(sample_station_df, patch_fake_simpeg):
+    app = Simpeg1DPanelApp()
+    app.set_mt_data(_mock_mt_data(sample_station_df))
+    app._mode_widget.value = "xy"
+    app._on_load_station_clicked()
+
+    app._manual_thickness_widget.value = 250.0
+    app._manual_max_depth_widget.value = 25000.0
+    app._on_reset_model_clicked()
+    np.testing.assert_allclose(app._manual_interfaces, [250.0, 2500.0, 25000.0])
+    assert app._manual_model_depth == 25000.0
+
+    app._manual_max_depth_widget.value = 50000.0
+    rho_data = dict(app._manual_rho_source.data)
+    rho_data["x"] = [20.0, 100.0, 100.0, 100.0]
+    app._manual_rho_source.data = rho_data
+    assert app._manual_model_depth == 25000.0
+    np.testing.assert_allclose(app._manual_interfaces, [250.0, 2500.0, 25000.0])
+
+    app._on_reset_model_clicked()
+    expected = [250.0, np.sqrt(250.0 * 50000.0), 50000.0]
+    np.testing.assert_allclose(app._manual_interfaces, expected)
+    app._manual_max_depth_widget.value = 250.0
+    app._on_reset_model_clicked()
+    assert "less than model depth" in app._status.object
+    np.testing.assert_allclose(app._manual_interfaces, expected)
+    assert app._manual_model_depth == 50000.0
+
+    app._manual_max_depth_widget.value = 0.0
+    app._on_reset_model_clicked()
+    assert "Model depth must be positive" in app._status.object
+    np.testing.assert_allclose(app._manual_interfaces, expected)
+
+    app._manual_max_depth_widget.value = 25000.0
+    app._manual_layers_widget.value = 2
+    assert app._manual_thickness_widget.disabled
+    app._on_reset_model_clicked()
+    np.testing.assert_allclose(app._manual_interfaces, [25000.0])
+    app._manual_layers_widget.value = 1
+    app._on_reset_model_clicked()
+    assert not len(app._manual_interfaces)
+    assert max(app._manual_model_source.data["y"]) == 25.0
+    app._manual_layers_widget.value = 4
+    assert not app._manual_thickness_widget.disabled
 
 
 @pytest.mark.plotting

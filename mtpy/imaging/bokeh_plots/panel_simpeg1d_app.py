@@ -7,8 +7,10 @@ requires loading it before running another inversion.
 After inversion, click an iteration on the fitting plot or use the iteration
 selector to update the response and resistivity model plots.
 The draggable layered model is an independent forward-modeling tool; it does
-not change the inversion's starting model. New forward models increase layer
-thickness by a factor of 1.5 with depth.
+not change the inversion's starting model. New forward models have
+logarithmically spaced interfaces between adjustable first and maximum depths
+(default 0.1 km and 100 km). A two-layer model has its only interface at the
+maximum depth; a one-layer model is a half-space.
 """
 
 from __future__ import annotations
@@ -81,7 +83,9 @@ def _layered_forward_response(frequencies, resistivity, interfaces):
         sigmaMap=maps.ExpMap(nP=len(resistivity)),
         thicknesses=np.diff(np.r_[0.0, interfaces])[::-1],
     )
-    predicted = simulation.dpred(np.log(1.0 / resistivity[::-1])).reshape(-1, 2)
+    # Complex tanh in SimPEG saturates for thick layers but can report overflow.
+    with np.errstate(over="ignore"):
+        predicted = simulation.dpred(np.log(1.0 / resistivity[::-1])).reshape(-1, 2)
     if not np.isfinite(predicted).all() or (predicted[:, 0] <= 0).any():
         raise ValueError("Forward modeling produced invalid response values.")
     return predicted
@@ -199,6 +203,7 @@ class Simpeg1DPanelApp(param.Parameterized):
         self._syncing_iteration = False
         self._manual_resistivity = None
         self._manual_interfaces = None
+        self._manual_model_depth = 100000.0
         self._syncing_model = False
         self._manual_model_source = ColumnDataSource(data={"x": [], "y": []})
         self._manual_rho_source = ColumnDataSource(data={"x": [], "y": []})
@@ -323,11 +328,18 @@ class Simpeg1DPanelApp(param.Parameterized):
             width=260,
         )
         self._manual_thickness_widget = pn.widgets.FloatInput(
-            name="Initial layer thickness (m)",
-            value=500.0,
+            name="First interface depth (m)",
+            value=100.0,
             start=0.001,
             width=200,
         )
+        self._manual_max_depth_widget = pn.widgets.FloatInput(
+            name="Model depth (m)",
+            value=100000.0,
+            start=0.001,
+            width=180,
+        )
+        self._manual_layers_widget.param.watch(self._on_manual_layers_changed, "value")
         self._manual_rho_widget = pn.widgets.FloatInput(
             name="Initial layer resistivity (ohm-m)",
             value=100.0,
@@ -615,8 +627,10 @@ class Simpeg1DPanelApp(param.Parameterized):
     def _sync_manual_sources(self) -> None:
         rho = self._manual_resistivity
         depths = self._manual_interfaces
-        bottom = (depths[-1] if depths.size else 0.0) + (
-            max(depths[-1] * 0.3, 500.0) if depths.size else 1000.0
+        bottom = (
+            max(self._manual_model_depth, depths[-1] * 1.3)
+            if depths.size
+            else self._manual_model_depth
         )
         tops = np.r_[0.0, depths]
         bottoms = np.r_[depths, bottom]
@@ -637,13 +651,15 @@ class Simpeg1DPanelApp(param.Parameterized):
         finally:
             self._syncing_model = False
 
-    def _set_manual_model(self, rho, depths) -> None:
+    def _set_manual_model(self, rho, depths, model_depth=None) -> None:
         rho = np.asarray(rho, dtype=float)
         depths = np.asarray(depths, dtype=float)
         frequencies = self._data_df["frequency"].to_numpy(dtype=float)
         predicted = _layered_forward_response(frequencies, rho, depths)
         self._manual_resistivity = rho.copy()
         self._manual_interfaces = depths.copy()
+        if model_depth is not None:
+            self._manual_model_depth = model_depth
         self._manual_response_source.data = {
             "period": 1.0 / frequencies,
             "res": predicted[:, 0],
@@ -655,12 +671,29 @@ class Simpeg1DPanelApp(param.Parameterized):
 
     def _reset_manual_model(self) -> None:
         n_layers = int(self._manual_layers_widget.value)
-        thickness = float(self._manual_thickness_widget.value)
         rho = float(self._manual_rho_widget.value)
-        if n_layers < 1 or not np.isfinite(thickness) or thickness <= 0:
-            raise ValueError("Layer count and initial thickness must be positive.")
-        interfaces = np.cumsum(thickness * 1.5 ** np.arange(n_layers - 1))
-        self._set_manual_model(np.full(n_layers, rho), interfaces)
+        model_depth = float(self._manual_max_depth_widget.value)
+        if n_layers < 1:
+            raise ValueError("Layer count must be positive.")
+        if not np.isfinite(model_depth) or model_depth <= 0:
+            raise ValueError("Model depth must be positive and finite.")
+        if n_layers == 1:
+            interfaces = np.array([], dtype=float)
+        elif n_layers == 2:
+            interfaces = np.array([model_depth])
+        else:
+            first_depth = float(self._manual_thickness_widget.value)
+            if not np.isfinite(first_depth) or not 0 < first_depth < model_depth:
+                raise ValueError(
+                    "First interface depth must be positive and less than model depth."
+                )
+            interfaces = np.logspace(
+                np.log10(first_depth), np.log10(model_depth), n_layers - 1
+            )
+        self._set_manual_model(np.full(n_layers, rho), interfaces, model_depth)
+
+    def _on_manual_layers_changed(self, event) -> None:
+        self._manual_thickness_widget.disabled = event.new is None or event.new < 3
 
     def _on_reset_model_clicked(self, _event=None) -> None:
         if self._adapter is None or self._data_df.empty:
@@ -1062,6 +1095,7 @@ class Simpeg1DPanelApp(param.Parameterized):
                 "y",
                 source=self._manual_rho_source,
                 size=10,
+                hit_dilation=2,
                 marker="circle",
                 color="#1682a5",
             )
@@ -1070,6 +1104,7 @@ class Simpeg1DPanelApp(param.Parameterized):
                 "y",
                 source=self._manual_depth_source,
                 size=11,
+                hit_dilation=4,
                 marker="diamond",
                 color="#e18320",
             )
@@ -1086,6 +1121,7 @@ class Simpeg1DPanelApp(param.Parameterized):
                 ),
             )
             fig.toolbar.active_drag = drag
+        fig.legend.location = "bottom_left"
         fig.xaxis.axis_label = "Resistivity (ohm-m)"
         fig.yaxis.axis_label = "Depth (km)"
         return fig
@@ -1214,6 +1250,9 @@ class Simpeg1DPanelApp(param.Parameterized):
                 "Drag blue circles horizontally to change layer resistivities and "
                 "orange diamonds vertically to change interface depths. "
                 "Use pan or zoom to extend the plot, then reselect Point Draw to edit. "
+                "Use Create / Reset Forward Model to apply layer and depth settings. "
+                "With two layers, the interface starts at the model depth; a "
+                "single layer is a half-space shown to the model depth. "
                 "The dashed forward model is independent of the inversion "
                 "starting model._",
                 styles={"color": "#777", "font-size": "0.85em"},
@@ -1237,6 +1276,7 @@ class Simpeg1DPanelApp(param.Parameterized):
             pn.Row(
                 self._manual_layers_widget,
                 self._manual_thickness_widget,
+                self._manual_max_depth_widget,
                 self._manual_rho_widget,
                 self._reset_model_button,
                 align="end",
@@ -1248,7 +1288,7 @@ class Simpeg1DPanelApp(param.Parameterized):
                 align="start",
             ),
             pn.layout.Divider(),
-            pn.pane.Markdown("#### Model Parameters"),
+            pn.pane.Markdown("#### Inversion Model Parameters"),
             pn.Row(
                 self._n_layers_widget,
                 self._dz_widget,
