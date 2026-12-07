@@ -196,6 +196,9 @@ def test_manual_model_updates_response_without_inversion(
     app._on_load_station_clicked()
     assert app._simpeg is None
     assert app._model_plot.object.select_one(PointDrawTool) is not None
+    assert app._model_plot.object.x_range.start == 0.1
+    assert app._model_plot.object.x_range.end == 10000
+    np.testing.assert_allclose(app._manual_interfaces, [500.0, 1250.0, 2375.0])
     np.testing.assert_allclose(app._manual_response_source.data["res"], 100.0)
 
     rho_data = dict(app._manual_rho_source.data)
@@ -232,6 +235,10 @@ def test_manual_model_updates_response_without_inversion(
     np.testing.assert_allclose(app._manual_resistivity, [10.0, 100.0, 100.0, 100.0])
 
     app._source.selected.indices = [1]
+    app._manual_layers_widget.value = 3
+    app._manual_thickness_widget.value = 100.0
+    app._on_reset_model_clicked()
+    np.testing.assert_allclose(app._manual_interfaces, [100.0, 250.0])
     app._manual_layers_widget.value = 1
     app._on_reset_model_clicked()
     assert app._source.selected.indices == [1]
@@ -254,6 +261,8 @@ def test_manual_edits_keep_inversion_results(sample_station_df, patch_fake_simpe
     assert app._simpeg is sim
     app._iteration_widget.value = 2
     assert app._model_plot.object.title.text.endswith("iteration 2)")
+    assert app._model_plot.object.x_range.start == 0.1
+    assert app._model_plot.object.x_range.end == 10000
     np.testing.assert_allclose(app._manual_resistivity, [25.0, 100.0, 100.0, 100.0])
 
 

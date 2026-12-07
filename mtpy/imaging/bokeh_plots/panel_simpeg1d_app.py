@@ -7,7 +7,8 @@ requires loading it before running another inversion.
 After inversion, click an iteration on the fitting plot or use the iteration
 selector to update the response and resistivity model plots.
 The draggable layered model is an independent forward-modeling tool; it does
-not change the inversion's starting model.
+not change the inversion's starting model. New forward models increase layer
+thickness by a factor of 1.5 with depth.
 """
 
 from __future__ import annotations
@@ -658,9 +659,8 @@ class Simpeg1DPanelApp(param.Parameterized):
         rho = float(self._manual_rho_widget.value)
         if n_layers < 1 or not np.isfinite(thickness) or thickness <= 0:
             raise ValueError("Layer count and initial thickness must be positive.")
-        self._set_manual_model(
-            np.full(n_layers, rho), np.arange(1, n_layers) * thickness
-        )
+        interfaces = np.cumsum(thickness * 1.5 ** np.arange(n_layers - 1))
+        self._set_manual_model(np.full(n_layers, rho), interfaces)
 
     def _on_reset_model_clicked(self, _event=None) -> None:
         if self._adapter is None or self._data_df.empty:
@@ -1013,7 +1013,6 @@ class Simpeg1DPanelApp(param.Parameterized):
         if not has_inversion and self._manual_resistivity is None:
             return None
 
-        resistivity_ranges = []
         max_depth = 0.0
         if has_inversion:
             model_m = self._simpeg.output_dict[self._iteration_widget.value]["m"]
@@ -1021,10 +1020,8 @@ class Simpeg1DPanelApp(param.Parameterized):
             z = self._simpeg._plot_z
             if len(rho) != len(z):
                 raise ValueError("Model and depth arrays must have the same length.")
-            resistivity_ranges.extend(rho)
             max_depth = max(max_depth, float(np.max(z)))
         if self._manual_resistivity is not None:
-            resistivity_ranges.extend(self._manual_resistivity)
             max_depth = max(max_depth, float(self._manual_model_source.data["y"][-1]))
         fig = figure(
             title=(
@@ -1034,7 +1031,7 @@ class Simpeg1DPanelApp(param.Parameterized):
             ),
             x_axis_type="log",
             y_axis_type="linear",
-            x_range=Range1d(min(resistivity_ranges) / 10, max(resistivity_ranges) * 10),
+            x_range=Range1d(0.1, 10000),
             y_range=Range1d(max_depth * 1.05, 0),
             tools="pan,wheel_zoom,box_zoom,reset,save",
             active_scroll="wheel_zoom",
