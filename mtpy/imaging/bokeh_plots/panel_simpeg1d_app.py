@@ -4,6 +4,10 @@ The response plot edits a mode-specific copy of the inversion data. Select
 points on either plot to mask or unmask them, or to apply error floors; these
 edits do not modify the station in MTData. Changing the station or mode
 requires loading it before running another inversion.
+After inversion, click an iteration on the fitting plot or use the iteration
+selector to update the response and resistivity model plots.
+The draggable layered model is an independent forward-modeling tool; it does
+not change the inversion's starting model.
 """
 
 from __future__ import annotations
@@ -16,7 +20,15 @@ import pandas as pd
 import panel as pn
 import param
 from bokeh.layouts import column
-from bokeh.models import ColumnDataSource, Whisker
+from bokeh.models import (
+    ColumnDataSource,
+    HoverTool,
+    PointDrawTool,
+    Range1d,
+    Span,
+    TapTool,
+    Whisker,
+)
 from bokeh.plotting import figure
 
 from mtpy.modeling.simpeg.recipes.inversion_1d import Simpeg1D
@@ -27,6 +39,51 @@ _MODE_MAP: dict[str, str] = {
     "yx": "tm",
     "det": "det",
 }
+
+
+def _layered_forward_response(frequencies, resistivity, interfaces):
+    """Compute a top-down layered model using SimPEG's bottom-up ordering."""
+    from simpeg import maps
+    from simpeg.electromagnetics import natural_source as nsem
+
+    frequencies = np.asarray(frequencies, dtype=float)
+    resistivity = np.asarray(resistivity, dtype=float)
+    interfaces = np.asarray(interfaces, dtype=float)
+    if (
+        frequencies.ndim != 1
+        or not frequencies.size
+        or not np.isfinite(frequencies).all()
+        or (frequencies <= 0).any()
+        or resistivity.ndim != 1
+        or not resistivity.size
+        or not np.isfinite(resistivity).all()
+        or (resistivity <= 0).any()
+        or interfaces.ndim != 1
+        or interfaces.size != resistivity.size - 1
+        or not np.isfinite(interfaces).all()
+        or (np.diff(np.r_[0.0, interfaces]) <= 0).any()
+    ):
+        raise ValueError(
+            "Frequencies and resistivities must be positive and finite; "
+            "interface depths must be finite, positive, and strictly increasing."
+        )
+
+    receivers = [
+        nsem.receivers.Impedance([[]], component="rho", orientation="yx"),
+        nsem.receivers.Impedance([[]], component="phase", orientation="yx"),
+    ]
+    survey = nsem.survey.Survey(
+        [nsem.sources.Planewave(receivers, freq) for freq in frequencies]
+    )
+    simulation = nsem.simulation_1d.Simulation1DRecursive(
+        survey=survey,
+        sigmaMap=maps.ExpMap(nP=len(resistivity)),
+        thicknesses=np.diff(np.r_[0.0, interfaces])[::-1],
+    )
+    predicted = simulation.dpred(np.log(1.0 / resistivity[::-1])).reshape(-1, 2)
+    if not np.isfinite(predicted).all() or (predicted[:, 0] <= 0).any():
+        raise ValueError("Forward modeling produced invalid response values.")
+    return predicted
 
 
 class _ModeDataAdapter:
@@ -134,6 +191,22 @@ class Simpeg1DPanelApp(param.Parameterized):
             columns=["frequency", "res", "res_error", "phase", "phase_error", "use"]
         )
         self._source = ColumnDataSource(data={})
+        self._fitting_source = ColumnDataSource(
+            data={"iteration": [], "label": [], "phi_m": [], "phi_d": [], "beta": []}
+        )
+        self._fitting_source.selected.on_change("indices", self._on_fitting_selected)
+        self._syncing_iteration = False
+        self._manual_resistivity = None
+        self._manual_interfaces = None
+        self._syncing_model = False
+        self._manual_model_source = ColumnDataSource(data={"x": [], "y": []})
+        self._manual_rho_source = ColumnDataSource(data={"x": [], "y": []})
+        self._manual_depth_source = ColumnDataSource(data={"x": [], "y": []})
+        self._manual_response_source = ColumnDataSource(
+            data={"period": [], "res": [], "phase": []}
+        )
+        self._manual_rho_source.on_change("data", self._on_manual_rho_changed)
+        self._manual_depth_source.on_change("data", self._on_manual_depth_changed)
 
         self._station_widget = pn.widgets.Select(
             name="Station",
@@ -241,6 +314,29 @@ class Simpeg1DPanelApp(param.Parameterized):
             step=5.0,
             width=220,
         )
+        self._manual_layers_widget = pn.widgets.IntInput(
+            name="Forward model layers (including half-space)",
+            value=4,
+            start=1,
+            end=100,
+            width=260,
+        )
+        self._manual_thickness_widget = pn.widgets.FloatInput(
+            name="Initial layer thickness (m)",
+            value=500.0,
+            start=0.001,
+            width=200,
+        )
+        self._manual_rho_widget = pn.widgets.FloatInput(
+            name="Initial layer resistivity (ohm-m)",
+            value=100.0,
+            start=0.001,
+            width=230,
+        )
+        self._reset_model_button = pn.widgets.Button(
+            name="Create / Reset Forward Model", width=220
+        )
+        self._reset_model_button.on_click(self._on_reset_model_clicked)
 
         self._max_iter_widget = pn.widgets.IntInput(
             name="maxIter",
@@ -322,10 +418,16 @@ class Simpeg1DPanelApp(param.Parameterized):
             styles={"color": "#555"},
         )
         self._output = pn.pane.Markdown("", styles={"color": "#333"})
+        self._iteration_widget = pn.widgets.Select(
+            name="Iteration", options=[], value=None, disabled=True, width=160
+        )
+        self._iteration_widget.param.watch(self._on_iteration_changed, "value")
+        self._fitting_notice = pn.pane.Markdown("", styles={"color": "#7a5200"})
+        self._fitting_plot = pn.pane.Bokeh(sizing_mode="stretch_width")
 
         self._response_plot = pn.pane.Bokeh(sizing_mode="stretch_width", min_height=760)
         self._model_plot = pn.pane.Bokeh(
-            sizing_mode="stretch_width", min_height=760, max_width=200
+            sizing_mode="stretch_width", min_height=760, max_width=300
         )
 
         self._refresh_station_options()
@@ -371,7 +473,8 @@ class Simpeg1DPanelApp(param.Parameterized):
         """Set MTData reference and refresh station picker options."""
 
         self._mt_data = mt_data
-        self._simpeg = None
+        self._invalidate_results()
+        self._clear_manual_model()
         self._adapter = None
         self._loaded_station = None
         self._floor_error = None
@@ -381,7 +484,6 @@ class Simpeg1DPanelApp(param.Parameterized):
         )
         self._response_plot.object = None
         self._model_plot.object = None
-        self._output.object = ""
         self._refresh_station_options()
         if mt_data is None:
             self._status.object = "_Load MT data in the Data tab first._"
@@ -407,6 +509,7 @@ class Simpeg1DPanelApp(param.Parameterized):
         ):
             if self._simpeg is not None:
                 self._invalidate_results()
+                self._clear_manual_model()
                 self._refresh_plots()
             self._status.object = (
                 "⚠️ Load the selected station and mode before inversion."
@@ -481,6 +584,8 @@ class Simpeg1DPanelApp(param.Parameterized):
             self._floor_error = None
             self._station_df_full = adapter.station_df
             self._data_df = adapter.data
+            if not self._data_df.empty:
+                self._reset_manual_model()
             self._refresh_plots()
 
             self._output.object = ""
@@ -494,9 +599,263 @@ class Simpeg1DPanelApp(param.Parameterized):
             )
             self._status.styles = {"color": "#b00020"}
 
+    def _clear_manual_model(self) -> None:
+        self._manual_resistivity = None
+        self._manual_interfaces = None
+        self._syncing_model = True
+        try:
+            self._manual_model_source.data = {"x": [], "y": []}
+            self._manual_rho_source.data = {"x": [], "y": []}
+            self._manual_depth_source.data = {"x": [], "y": []}
+            self._manual_response_source.data = {"period": [], "res": [], "phase": []}
+        finally:
+            self._syncing_model = False
+
+    def _sync_manual_sources(self) -> None:
+        rho = self._manual_resistivity
+        depths = self._manual_interfaces
+        bottom = (depths[-1] if depths.size else 0.0) + (
+            max(depths[-1] * 0.3, 500.0) if depths.size else 1000.0
+        )
+        tops = np.r_[0.0, depths]
+        bottoms = np.r_[depths, bottom]
+        self._syncing_model = True
+        try:
+            self._manual_model_source.data = {
+                "x": np.repeat(rho, 2),
+                "y": np.column_stack((tops, bottoms)).ravel() / 1000.0,
+            }
+            self._manual_rho_source.data = {
+                "x": rho.copy(),
+                "y": (tops + bottoms) / 2000.0,
+            }
+            self._manual_depth_source.data = {
+                "x": np.sqrt(rho[:-1] * rho[1:]),
+                "y": depths / 1000.0,
+            }
+        finally:
+            self._syncing_model = False
+
+    def _set_manual_model(self, rho, depths) -> None:
+        rho = np.asarray(rho, dtype=float)
+        depths = np.asarray(depths, dtype=float)
+        frequencies = self._data_df["frequency"].to_numpy(dtype=float)
+        predicted = _layered_forward_response(frequencies, rho, depths)
+        self._manual_resistivity = rho.copy()
+        self._manual_interfaces = depths.copy()
+        self._manual_response_source.data = {
+            "period": 1.0 / frequencies,
+            "res": predicted[:, 0],
+            "phase": np.where(
+                predicted[:, 1] < 0, predicted[:, 1] + 180, predicted[:, 1]
+            ),
+        }
+        self._sync_manual_sources()
+
+    def _reset_manual_model(self) -> None:
+        n_layers = int(self._manual_layers_widget.value)
+        thickness = float(self._manual_thickness_widget.value)
+        rho = float(self._manual_rho_widget.value)
+        if n_layers < 1 or not np.isfinite(thickness) or thickness <= 0:
+            raise ValueError("Layer count and initial thickness must be positive.")
+        self._set_manual_model(
+            np.full(n_layers, rho), np.arange(1, n_layers) * thickness
+        )
+
+    def _on_reset_model_clicked(self, _event=None) -> None:
+        if self._adapter is None or self._data_df.empty:
+            self._status.object = (
+                "⚠️ Load station data before creating a forward model."
+            )
+            self._status.styles = {"color": "#7a5200"}
+            return
+        if (
+            self._station_widget.value != self._loaded_station
+            or self._mode_widget.value != self._adapter.mode
+        ):
+            self._on_station_or_mode_changed()
+            return
+        try:
+            selected_points = list(self._source.selected.indices)
+            self._reset_manual_model()
+            self._refresh_plots()
+            self._source.selected.indices = selected_points
+        except Exception as exc:
+            self._status.object = (
+                f"❌ Forward model error: `{type(exc).__name__}: {exc}`"
+            )
+            self._status.styles = {"color": "#b00020"}
+            return
+        self._status.object = "✅ Forward model created."
+        self._status.styles = {"color": "#1a6600"}
+
+    def _on_manual_rho_changed(self, _attr, _old, data) -> None:
+        if not self._syncing_model and self._manual_resistivity is not None:
+            self._apply_manual_edit(data["x"], self._manual_interfaces)
+
+    def _on_manual_depth_changed(self, _attr, _old, data) -> None:
+        if not self._syncing_model and self._manual_interfaces is not None:
+            self._apply_manual_edit(
+                self._manual_resistivity, np.asarray(data["y"]) * 1000.0
+            )
+
+    def _apply_manual_edit(self, rho, depths) -> None:
+        if (
+            self._station_widget.value != self._loaded_station
+            or self._mode_widget.value != self._adapter.mode
+        ):
+            self._sync_manual_sources()
+            self._on_station_or_mode_changed()
+            return
+        try:
+            self._set_manual_model(rho, depths)
+        except Exception as exc:
+            self._sync_manual_sources()
+            self._status.object = (
+                f"❌ Forward model error: `{type(exc).__name__}: {exc}`"
+            )
+            self._status.styles = {"color": "#b00020"}
+            return
+        self._status.object = "✅ Forward response updated."
+        self._status.styles = {"color": "#1a6600"}
+
     def _invalidate_results(self) -> None:
         self._simpeg = None
         self._output.object = ""
+        self._fitting_plot.object = None
+        self._fitting_notice.object = ""
+        self._syncing_iteration = True
+        try:
+            self._iteration_widget.options = []
+            self._iteration_widget.value = None
+            self._iteration_widget.disabled = True
+            self._fitting_source.selected.indices = []
+            self._fitting_source.data = {
+                "iteration": [],
+                "label": [],
+                "phi_m": [],
+                "phi_d": [],
+                "beta": [],
+            }
+        finally:
+            self._syncing_iteration = False
+
+    def _on_fitting_selected(self, _attr, _old, indices) -> None:
+        if self._syncing_iteration or self._simpeg is None:
+            return
+        iterations = self._fitting_source.data["iteration"]
+        if indices:
+            self._iteration_widget.value = iterations[indices[-1]]
+        elif self._iteration_widget.value in iterations:
+            self._syncing_iteration = True
+            try:
+                self._fitting_source.selected.indices = [
+                    iterations.index(self._iteration_widget.value)
+                ]
+            finally:
+                self._syncing_iteration = False
+
+    def _on_iteration_changed(self, event) -> None:
+        if self._syncing_iteration or self._simpeg is None or event.new is None:
+            return
+        iterations = self._fitting_source.data["iteration"]
+        if event.new not in iterations:
+            raise ValueError(f"Unknown inversion iteration: {event.new}")
+        self._syncing_iteration = True
+        try:
+            self._fitting_source.selected.indices = [iterations.index(event.new)]
+        finally:
+            self._syncing_iteration = False
+        selected_points = list(self._source.selected.indices)
+        self._refresh_plots()
+        self._source.selected.indices = selected_points
+
+    def _build_fitting_figure(self):
+        iterations = sorted(self._simpeg.output_dict)
+        results = self._simpeg.output_dict
+        phi_m = np.asarray([results[i]["phi_m"] for i in iterations], dtype=float)
+        phi_d = np.asarray([results[i]["phi_d"] for i in iterations], dtype=float)
+        beta = np.asarray([results[i]["beta"] for i in iterations], dtype=float)
+        self._fitting_source.data = {
+            "iteration": iterations,
+            "label": [str(i) for i in iterations],
+            "phi_m": phi_m,
+            "phi_d": phi_d,
+            "beta": beta,
+        }
+
+        finite_m = phi_m[np.isfinite(phi_m)]
+        finite_d = phi_d[np.isfinite(phi_d)]
+        fig = figure(
+            title="Model fitting",
+            x_axis_type="log" if finite_m.size and (finite_m > 0).all() else "linear",
+            y_axis_type="log" if finite_d.size and (finite_d > 0).all() else "linear",
+            tools="pan,wheel_zoom,box_zoom,reset,save",
+            active_scroll="wheel_zoom",
+            height=500,
+            width=600,
+        )
+        fig.line(
+            "phi_m",
+            "phi_d",
+            source=self._fitting_source,
+            color="red",
+            line_dash="dotted",
+        )
+        points = fig.scatter(
+            "phi_m",
+            "phi_d",
+            source=self._fitting_source,
+            size=28,
+            fill_color="white",
+            line_color="red",
+            line_width=2,
+            selection_fill_color="#ffe680",
+            selection_line_color="red",
+            nonselection_fill_color="white",
+            nonselection_line_color="red",
+            nonselection_fill_alpha=1.0,
+            nonselection_line_alpha=1.0,
+        )
+        fig.text(
+            "phi_m",
+            "phi_d",
+            text="label",
+            source=self._fitting_source,
+            text_align="center",
+            text_baseline="middle",
+            text_font_size="10pt",
+        )
+        tap = TapTool(renderers=[points])
+        fig.add_tools(
+            tap,
+            HoverTool(
+                renderers=[points],
+                tooltips=[
+                    ("Iteration", "@iteration"),
+                    ("Model misfit", "@phi_m{0.000}"),
+                    ("Data misfit", "@phi_d{0.000}"),
+                    ("Beta", "@beta{0.000e}"),
+                ],
+            ),
+        )
+        fig.toolbar.active_tap = tap
+        fig.add_layout(
+            Span(
+                location=2 * len(self._simpeg._sub_df),
+                dimension="width",
+                line_dash="dashed",
+                line_color="#325ea8",
+            )
+        )
+        fig.xaxis.axis_label = "Model misfit (phi_m)"
+        fig.yaxis.axis_label = "Data misfit (phi_d)"
+        if not (np.isfinite(phi_m) & np.isfinite(phi_d)).all():
+            self._fitting_notice.object = (
+                "⚠️ Iterations with non-finite misfits are not visible on the "
+                "fitting plot; select them using the iteration selector."
+            )
+        return fig
 
     def _set_selected_mask(self, masked: bool) -> None:
         if self._adapter is None or self._data_df.empty:
@@ -615,44 +974,121 @@ class Simpeg1DPanelApp(param.Parameterized):
         phase_fig.yaxis.axis_label = "Phase (deg)"
         phase_fig.xaxis.axis_label = "Period (s)"
 
+        if self._manual_resistivity is not None:
+            res_fig.line(
+                "period",
+                "res",
+                source=self._manual_response_source,
+                color="#1682a5",
+                line_width=2,
+                line_dash="dashed",
+                legend_label="Forward model",
+            )
+            phase_fig.line(
+                "period",
+                "phase",
+                source=self._manual_response_source,
+                color="#1682a5",
+                line_width=2,
+                line_dash="dashed",
+                legend_label="Forward model",
+            )
+
         if self._simpeg is not None and self._simpeg.output_dict:
-            final_iter = sorted(self._simpeg.output_dict.keys())[-1]
-            dpred = self._simpeg.output_dict[final_iter]["dpred"].reshape((-1, 2))
+            iteration = self._iteration_widget.value
+            dpred = self._simpeg.output_dict[iteration]["dpred"].reshape((-1, 2))
             p = self._simpeg.periods.to_numpy(dtype=float)
             phase_model = self._simpeg._phase_for_plotting(dpred[:, 1])
-            res_fig.line(p, dpred[:, 0], color="#1f7a1f", line_width=2)
-            phase_fig.line(p, phase_model, color="#1f7a1f", line_width=2)
+            res_fig.line(
+                p, dpred[:, 0], color="#1f7a1f", line_width=2, legend_label="Inversion"
+            )
+            phase_fig.line(
+                p, phase_model, color="#1f7a1f", line_width=2, legend_label="Inversion"
+            )
 
         return column(res_fig, phase_fig, sizing_mode="stretch_width")
 
     def _build_model_figure(self):
-        if self._simpeg is None or not self._simpeg.output_dict:
+        has_inversion = self._simpeg is not None and bool(self._simpeg.output_dict)
+        if not has_inversion and self._manual_resistivity is None:
             return None
 
-        final_iter = sorted(self._simpeg.output_dict.keys())[-1]
-        model_m = self._simpeg.output_dict[final_iter]["m"]
-        rho = 1.0 / np.exp(model_m)
-        z = self._simpeg._plot_z
-
-        # Build a step-like curve from rho/z
-        x_step = np.repeat(rho, 2)
-        y_step = np.repeat(z[:-1], 2)
-        y_step = np.r_[y_step, z[-1]]
-        x_step = np.r_[x_step, rho[-1]]
-
+        resistivity_ranges = []
+        max_depth = 0.0
+        if has_inversion:
+            model_m = self._simpeg.output_dict[self._iteration_widget.value]["m"]
+            rho = 1.0 / np.exp(model_m[::-1])
+            z = self._simpeg._plot_z
+            if len(rho) != len(z):
+                raise ValueError("Model and depth arrays must have the same length.")
+            resistivity_ranges.extend(rho)
+            max_depth = max(max_depth, float(np.max(z)))
+        if self._manual_resistivity is not None:
+            resistivity_ranges.extend(self._manual_resistivity)
+            max_depth = max(max_depth, float(self._manual_model_source.data["y"][-1]))
         fig = figure(
-            title="Recovered 1D Resistivity Model",
+            title=(
+                f"Resistivity model (iteration {self._iteration_widget.value})"
+                if has_inversion
+                else "Forward resistivity model"
+            ),
             x_axis_type="log",
             y_axis_type="linear",
+            x_range=Range1d(min(resistivity_ranges) / 10, max(resistivity_ranges) * 10),
+            y_range=Range1d(max_depth * 1.05, 0),
             tools="pan,wheel_zoom,box_zoom,reset,save",
             active_scroll="wheel_zoom",
             height=720,
-            width=200,
+            width=300,
             # sizing_mode="stretch_width",
         )
-        fig.line(x_step, y_step, line_width=2, color="#111111")
-        fig.y_range.start = 30.0
-        fig.y_range.end = 0.0
+        if has_inversion:
+            fig.line(
+                np.repeat(rho, 2)[:-1],
+                np.repeat(z, 2)[1:],
+                line_width=2,
+                color="#111111",
+                legend_label="Inversion",
+            )
+        if self._manual_resistivity is not None:
+            fig.line(
+                "x",
+                "y",
+                source=self._manual_model_source,
+                line_width=2,
+                color="#1682a5",
+                line_dash="dashed",
+                legend_label="Forward model",
+            )
+            rho_points = fig.scatter(
+                "x",
+                "y",
+                source=self._manual_rho_source,
+                size=10,
+                marker="circle",
+                color="#1682a5",
+            )
+            depth_points = fig.scatter(
+                "x",
+                "y",
+                source=self._manual_depth_source,
+                size=11,
+                marker="diamond",
+                color="#e18320",
+            )
+            drag = PointDrawTool(renderers=[rho_points, depth_points], add=False)
+            fig.add_tools(
+                drag,
+                HoverTool(
+                    renderers=[rho_points],
+                    tooltips=[("Layer resistivity (ohm-m)", "@x{0.00}")],
+                ),
+                HoverTool(
+                    renderers=[depth_points],
+                    tooltips=[("Interface depth (km)", "@y{0.000}")],
+                ),
+            )
+            fig.toolbar.active_drag = drag
         fig.xaxis.axis_label = "Resistivity (ohm-m)"
         fig.yaxis.axis_label = "Depth (km)"
         return fig
@@ -693,6 +1129,8 @@ class Simpeg1DPanelApp(param.Parameterized):
         try:
             self._status.object = "⏳ Running Simpeg1D inversion..."
             self._status.styles = {"color": "#555"}
+            self._invalidate_results()
+            self._refresh_plots()
 
             sim = Simpeg1D(
                 mt_dataframe=self._station_df_full.copy(deep=True),
@@ -727,6 +1165,19 @@ class Simpeg1DPanelApp(param.Parameterized):
             )
 
             self._simpeg = sim
+            if not sim.output_dict:
+                raise ValueError("Inversion produced no iteration results.")
+            fitting_figure = self._build_fitting_figure()
+            iterations = self._fitting_source.data["iteration"]
+            self._syncing_iteration = True
+            try:
+                self._iteration_widget.options = iterations
+                self._iteration_widget.value = iterations[-1]
+                self._iteration_widget.disabled = False
+                self._fitting_source.selected.indices = [len(iterations) - 1]
+            finally:
+                self._syncing_iteration = False
+            self._fitting_plot.object = fitting_figure
             self._refresh_plots()
 
             final_iter = sorted(sim.output_dict.keys())[-1]
@@ -737,7 +1188,7 @@ class Simpeg1DPanelApp(param.Parameterized):
             self._output.object = (
                 f"**Inversion complete**  \n"
                 f"Final iteration: `{final_iter}`  \n"
-                f"Target misfit: `{sim.n_layers:.4g}`  \n"
+                f"Target misfit: `{2 * len(sim._sub_df):.4g}`  \n"
                 f"Final misfit: `{final_fit:.4g}`  \n"
                 f"phi_d: `{phi_d:.4g}`  \n"
                 f"phi_m: `{phi_m:.4g}`  \n"
@@ -747,7 +1198,8 @@ class Simpeg1DPanelApp(param.Parameterized):
             self._status.object = "✅ Inversion complete."
             self._status.styles = {"color": "#1a6600"}
         except Exception as exc:
-            self._output.object = ""
+            self._invalidate_results()
+            self._refresh_plots()
             self._status.object = (
                 f"❌ Inversion error: `{type(exc).__name__}: {exc}`  "
                 f"\n{traceback.format_exc()}"
@@ -761,7 +1213,12 @@ class Simpeg1DPanelApp(param.Parameterized):
             pn.pane.Markdown(
                 "_Pick a station, choose mode, configure inversion settings, and run. "
                 "Select points on either plot. Masked points are gray and are "
-                "excluded from the inversion; edits do not change the station data._",
+                "excluded from the inversion; edits do not change the station data. "
+                "Drag blue circles horizontally to change layer resistivities and "
+                "orange diamonds vertically to change interface depths. "
+                "Use pan or zoom to extend the plot, then reselect Point Draw to edit. "
+                "The dashed forward model is independent of the inversion "
+                "starting model._",
                 styles={"color": "#777", "font-size": "0.85em"},
             ),
             pn.Row(
@@ -780,6 +1237,14 @@ class Simpeg1DPanelApp(param.Parameterized):
                 self._unmask_selected_button,
                 align="start",
             ),
+            pn.Row(
+                self._manual_layers_widget,
+                self._manual_thickness_widget,
+                self._manual_rho_widget,
+                self._reset_model_button,
+                align="end",
+            ),
+            self._status,
             pn.Row(
                 self._model_plot,
                 self._response_plot,
@@ -814,7 +1279,9 @@ class Simpeg1DPanelApp(param.Parameterized):
                 align="start",
             ),
             self._run_button,
-            self._status,
             self._output,
+            self._iteration_widget,
+            self._fitting_notice,
+            self._fitting_plot,
             sizing_mode=self.sizing_mode,
         )

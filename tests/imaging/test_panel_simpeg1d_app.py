@@ -12,7 +12,10 @@ import pytest
 
 panel = pytest.importorskip("panel")
 
-from mtpy.imaging.bokeh_plots.panel_simpeg1d_app import Simpeg1DPanelApp
+from mtpy.imaging.bokeh_plots.panel_simpeg1d_app import (
+    _layered_forward_response,
+    Simpeg1DPanelApp,
+)
 
 
 @pytest.fixture
@@ -109,15 +112,19 @@ def patch_fake_simpeg(monkeypatch):
                     self._sub_df["phase"].to_numpy(dtype=float),
                 ]
             ).reshape((n * 2,))
-            self.output_dict = {
-                1: {
-                    "dpred": dpred,
-                    "m": np.log(np.ones(self.n_layers) / 100.0),
-                    "phi_d": 1.2,
-                    "phi_m": 0.9,
-                    "beta": 2.5,
+            self.output_dict = {}
+            for iteration in (11, 2, 7):
+                predicted = dpred.reshape((n, 2)).copy()
+                predicted[:, 0] *= iteration
+                predicted[:, 1] -= iteration
+                resistivity = np.linspace(10.0, 100.0, self.n_layers + 1) * iteration
+                self.output_dict[iteration] = {
+                    "dpred": predicted.ravel(),
+                    "m": np.log(1.0 / resistivity),
+                    "phi_d": float(iteration + 1),
+                    "phi_m": float(iteration + 2),
+                    "beta": float(iteration + 3),
                 }
-            }
 
     monkeypatch.setattr(
         "mtpy.imaging.bokeh_plots.panel_simpeg1d_app.Simpeg1D",
@@ -132,6 +139,122 @@ def test_set_mt_data_populates_station_options(sample_station_df, patch_fake_sim
 
     assert app._station_widget.options == ["/surveys/s1/stations/MT01"]
     assert app._station_widget.value == "/surveys/s1/stations/MT01"
+
+
+@pytest.mark.plotting
+def test_forward_response_matches_layered_earth_solution():
+    from scipy.constants import mu_0
+
+    frequencies = np.array([100.0, 1.0, 0.01])
+    halfspace = _layered_forward_response(frequencies, [100.0], [])
+    np.testing.assert_allclose(halfspace[:, 0], 100.0)
+    np.testing.assert_allclose(halfspace[:, 1] + 180.0, 45.0)
+
+    omega = 2 * np.pi * frequencies
+    z_top = np.sqrt(1j * omega * mu_0 * 10.0)
+    z_bottom = np.sqrt(1j * omega * mu_0 * 100.0)
+    propagation = np.sqrt(1j * omega * mu_0 / 10.0)
+    tangent = np.tanh(propagation * 1000.0)
+    impedance = z_top * (z_bottom + z_top * tangent) / (z_top + z_bottom * tangent)
+    expected_rho = abs(impedance) ** 2 / (omega * mu_0)
+    expected_phase = np.angle(impedance, deg=True)
+    result = _layered_forward_response(frequencies, [10.0, 100.0], [1000.0])
+    np.testing.assert_allclose(result[:, 0], expected_rho, rtol=1e-6)
+    np.testing.assert_allclose(result[:, 1] + 180.0, expected_phase, rtol=1e-6)
+
+    impedance = np.sqrt(1j * omega * mu_0 * 100.0)
+    for resistivity, thickness in [(50.0, 1300.0), (10.0, 300.0)]:
+        characteristic = np.sqrt(1j * omega * mu_0 * resistivity)
+        propagation = np.sqrt(1j * omega * mu_0 / resistivity)
+        tangent = np.tanh(propagation * thickness)
+        impedance = (
+            characteristic
+            * (impedance + characteristic * tangent)
+            / (characteristic + impedance * tangent)
+        )
+    result = _layered_forward_response(
+        frequencies, [10.0, 50.0, 100.0], [300.0, 1600.0]
+    )
+    np.testing.assert_allclose(
+        result[:, 0], abs(impedance) ** 2 / (omega * mu_0), rtol=1e-6
+    )
+    np.testing.assert_allclose(
+        result[:, 1] + 180.0, np.angle(impedance, deg=True), rtol=1e-6
+    )
+
+
+@pytest.mark.plotting
+def test_manual_model_updates_response_without_inversion(
+    sample_station_df, patch_fake_simpeg
+):
+    from bokeh.models import PointDrawTool
+
+    app = Simpeg1DPanelApp()
+    app.view.get_root()
+    app.set_mt_data(_mock_mt_data(sample_station_df))
+    app._mode_widget.value = "xy"
+    app._on_load_station_clicked()
+    assert app._simpeg is None
+    assert app._model_plot.object.select_one(PointDrawTool) is not None
+    np.testing.assert_allclose(app._manual_response_source.data["res"], 100.0)
+
+    rho_data = dict(app._manual_rho_source.data)
+    rho_data["x"] = [10.0, 100.0, 100.0, 100.0]
+    app._manual_rho_source.data = rho_data
+    first_response = np.array(app._manual_response_source.data["res"])
+    assert not np.allclose(first_response, 100.0)
+    assert app._simpeg is None
+
+    depth_data = dict(app._manual_depth_source.data)
+    depth_data["y"] = [0.8, 1.0, 1.5]
+    app._manual_depth_source.data = depth_data
+    assert not np.allclose(app._manual_response_source.data["res"], first_response)
+    np.testing.assert_allclose(app._manual_interfaces, [800.0, 1000.0, 1500.0])
+    expected = _layered_forward_response(
+        sample_station_df["frequency"], app._manual_resistivity, app._manual_interfaces
+    )
+    np.testing.assert_allclose(app._manual_response_source.data["res"], expected[:, 0])
+    np.testing.assert_allclose(
+        app._manual_response_source.data["phase"], expected[:, 1] + 180.0
+    )
+
+    invalid = dict(app._manual_depth_source.data)
+    invalid["y"] = [1.2, 1.0, 1.5]
+    app._manual_depth_source.data = invalid
+    assert "strictly increasing" in app._status.object
+    np.testing.assert_allclose(app._manual_depth_source.data["y"], [0.8, 1.0, 1.5])
+    np.testing.assert_allclose(app._manual_response_source.data["res"], expected[:, 0])
+
+    invalid_rho = dict(app._manual_rho_source.data)
+    invalid_rho["x"] = [0.0, 100.0, 100.0, 100.0]
+    app._manual_rho_source.data = invalid_rho
+    assert "positive and finite" in app._status.object
+    np.testing.assert_allclose(app._manual_resistivity, [10.0, 100.0, 100.0, 100.0])
+
+    app._source.selected.indices = [1]
+    app._manual_layers_widget.value = 1
+    app._on_reset_model_clicked()
+    assert app._source.selected.indices == [1]
+    assert len(app._manual_resistivity) == 1
+    assert len(app._manual_interfaces) == 0
+    np.testing.assert_allclose(app._manual_response_source.data["res"], 100.0)
+
+
+@pytest.mark.plotting
+def test_manual_edits_keep_inversion_results(sample_station_df, patch_fake_simpeg):
+    app = Simpeg1DPanelApp()
+    app.set_mt_data(_mock_mt_data(sample_station_df))
+    app._mode_widget.value = "xy"
+    app._on_load_station_clicked()
+    app._on_run_clicked()
+    sim = app._simpeg
+    rho_data = dict(app._manual_rho_source.data)
+    rho_data["x"] = [25.0, 100.0, 100.0, 100.0]
+    app._manual_rho_source.data = rho_data
+    assert app._simpeg is sim
+    app._iteration_widget.value = 2
+    assert app._model_plot.object.title.text.endswith("iteration 2)")
+    np.testing.assert_allclose(app._manual_resistivity, [25.0, 100.0, 100.0, 100.0])
 
 
 @pytest.mark.plotting
@@ -223,6 +346,11 @@ def test_changed_mode_requires_reload_before_inversion(
     app._mode_widget.value = "xy"
     app._on_load_station_clicked()
     app._mode_widget.value = "yx"
+    rho_data = dict(app._manual_rho_source.data)
+    rho_data["x"] = [20.0, 100.0, 100.0, 100.0]
+    app._manual_rho_source.data = rho_data
+    np.testing.assert_allclose(app._manual_resistivity, 100.0)
+    assert "Load the selected station and mode" in app._status.object
     app._on_run_clicked()
     assert "Load the selected station and mode" in app._status.object
     assert app._simpeg is None
@@ -289,15 +417,24 @@ def test_real_mode_edits_are_inversion_only(mode, monkeypatch):
     def run_stub(sim, **kwargs):
         captured["data"] = sim._sub_df.copy()
         captured["mode"] = sim.mode
-        sim.output_dict = {1: {}}
+        sim.output_dict = {
+            1: {
+                "phi_d": 1.0,
+                "phi_m": 1.0,
+                "beta": 1.0,
+                "dpred": sim.data.copy(),
+                "m": np.log(np.ones(sim.n_layers + 1) / 100.0),
+            }
+        }
 
     monkeypatch.setattr(Simpeg1D, "run_fixed_layer_inversion", run_stub)
-    monkeypatch.setattr(app, "_refresh_plots", lambda: None)
     app._on_run_clicked()
 
     assert "Inversion complete" in app._status.object, app._status.object
     assert captured["mode"] == {"xy": "te", "yx": "tm", "det": "det"}[mode]
     pd.testing.assert_frame_equal(captured["data"], expected)
+    assert app._fitting_plot.object is not None
+    assert app._iteration_widget.value == 1
     xr.testing.assert_identical(data.get_station(path).copy(deep=True), original)
 
 
@@ -314,6 +451,94 @@ def test_run_clicked_updates_output_with_mocked_inversion(
 
     assert "Inversion complete" in app._output.object
     assert app._simpeg is not None
+
+
+@pytest.mark.plotting
+def test_fitting_plot_selects_iteration_and_updates_both_plots(
+    sample_station_df, patch_fake_simpeg
+):
+    from bokeh.models import Span, TapTool
+
+    app = Simpeg1DPanelApp()
+    app.view.get_root()
+    app.set_mt_data(_mock_mt_data(sample_station_df))
+    app._mode_widget.value = "xy"
+    app._on_load_station_clicked()
+    app._on_run_clicked()
+
+    assert app._iteration_widget.options == [2, 7, 11]
+    assert app._iteration_widget.value == 11
+    assert app._fitting_source.selected.indices == [2]
+    assert list(app._fitting_source.data["label"]) == ["2", "7", "11"]
+    assert list(app._fitting_source.data["phi_m"]) == [4.0, 9.0, 13.0]
+    assert list(app._fitting_source.data["phi_d"]) == [3.0, 8.0, 12.0]
+    target = app._fitting_plot.object.select_one(Span)
+    assert target.location == 2 * len(app._simpeg._sub_df)
+    tap = app._fitting_plot.object.select_one(TapTool)
+    assert tap.renderers[0].data_source is app._fitting_source
+    assert "Target misfit: `8`" in app._output.object
+
+    app._source.selected.indices = [1]
+    app._fitting_source.selected.indices = [0]
+    assert app._iteration_widget.value == 2
+    assert app._source.selected.indices == [1]
+    expected = app._simpeg.output_dict[2]
+    res_fig, phase_fig = app._response_plot.object.children
+    np.testing.assert_allclose(
+        res_fig.renderers[-1].data_source.data["y"], expected["dpred"][::2]
+    )
+    np.testing.assert_allclose(
+        phase_fig.renderers[-1].data_source.data["y"], expected["dpred"][1::2]
+    )
+    model_data = app._model_plot.object.renderers[0].data_source.data
+    rho = 1.0 / np.exp(expected["m"][::-1])
+    np.testing.assert_allclose(model_data["x"], np.repeat(rho, 2)[:-1])
+    np.testing.assert_allclose(model_data["y"], np.repeat(app._simpeg._plot_z, 2)[1:])
+
+    app._iteration_widget.value = 7
+    assert app._fitting_source.selected.indices == [1]
+    np.testing.assert_allclose(
+        app._response_plot.object.children[0].renderers[-1].data_source.data["y"],
+        app._simpeg.output_dict[7]["dpred"][::2],
+    )
+
+
+@pytest.mark.plotting
+def test_fitting_plot_handles_zero_and_nonfinite_misfits(
+    sample_station_df, patch_fake_simpeg
+):
+    from bokeh.models import LinearScale
+
+    app = Simpeg1DPanelApp()
+    app.set_mt_data(_mock_mt_data(sample_station_df))
+    app._mode_widget.value = "xy"
+    app._on_load_station_clicked()
+    app._on_run_clicked()
+    app._simpeg.output_dict[2]["phi_m"] = 0.0
+    app._simpeg.output_dict[7]["phi_d"] = np.nan
+
+    fig = app._build_fitting_figure()
+    assert isinstance(fig.x_scale, LinearScale)
+    assert "non-finite" in app._fitting_notice.object
+    app._iteration_widget.value = 7
+    assert app._fitting_source.selected.indices == [1]
+    assert app._model_plot.object.title.text.endswith("iteration 7)")
+
+
+@pytest.mark.plotting
+def test_fitting_results_clear_when_data_changes(sample_station_df, patch_fake_simpeg):
+    app = Simpeg1DPanelApp()
+    app.set_mt_data(_mock_mt_data(sample_station_df))
+    app._mode_widget.value = "xy"
+    app._on_load_station_clicked()
+    app._on_run_clicked()
+    app._source.selected.indices = [0]
+    app._on_mask_selected_clicked()
+    assert app._simpeg is None
+    assert app._fitting_plot.object is None
+    assert app._iteration_widget.value is None
+    assert app._iteration_widget.disabled
+    assert not app._fitting_source.data["iteration"]
 
 
 @pytest.mark.plotting
