@@ -759,7 +759,9 @@ class Simpeg1DPanelApp(param.Parameterized):
         return pn.Column(
             pn.pane.Markdown("### Simpeg1D Modeling"),
             pn.pane.Markdown(
-                "_Pick a station, choose mode, configure inversion settings, and run._",
+                "_Pick a station, choose mode, configure inversion settings, and run. "
+                "Select points on either plot. Masked points are gray and are "
+                "excluded from the inversion; edits do not change the station data._",
                 styles={"color": "#777", "font-size": "0.85em"},
             ),
             pn.Row(
@@ -768,23 +770,20 @@ class Simpeg1DPanelApp(param.Parameterized):
             pn.Row(
                 self._res_model_error_widget,
                 self._phase_model_error_widget,
-                align="end",
-            ),
-            pn.Row(
                 self._selected_res_error_widget,
                 self._selected_phase_error_widget,
-                align="end",
+                align="start",
             ),
             pn.Row(
                 self._apply_error_button,
                 self._mask_selected_button,
                 self._unmask_selected_button,
-                align="end",
+                align="start",
             ),
-            pn.pane.Markdown(
-                "_Select points on either plot. Masked points are gray and are "
-                "excluded from the inversion; edits do not change the station data._",
-                styles={"color": "#777", "font-size": "0.85em"},
+            pn.Row(
+                self._model_plot,
+                self._response_plot,
+                align="start",
             ),
             pn.layout.Divider(),
             pn.pane.Markdown("#### Model Parameters"),
@@ -817,11 +816,5 @@ class Simpeg1DPanelApp(param.Parameterized):
             self._run_button,
             self._status,
             self._output,
-            pn.layout.Divider(),
-            pn.Row(
-                self._model_plot,
-                self._response_plot,
-                align="start",
-            ),
             sizing_mode=self.sizing_mode,
         )
