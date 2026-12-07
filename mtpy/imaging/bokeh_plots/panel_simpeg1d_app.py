@@ -1,4 +1,10 @@
-"""Panel app for interactive Simpeg1D setup, editing, and inversion."""
+"""Panel app for interactive Simpeg1D setup, editing, and inversion.
+
+The response plot edits a mode-specific copy of the inversion data. Select
+points on either plot to mask or unmask them, or to apply error floors; these
+edits do not modify the station in MTData. Changing the station or mode
+requires loading it before running another inversion.
+"""
 
 from __future__ import annotations
 
@@ -15,11 +21,95 @@ from bokeh.plotting import figure
 
 from mtpy.modeling.simpeg.recipes.inversion_1d import Simpeg1D
 
+
 _MODE_MAP: dict[str, str] = {
     "xy": "te",
     "yx": "tm",
     "det": "det",
 }
+
+
+class _ModeDataAdapter:
+    """Keep inversion-only edits aligned with Simpeg1D's filtered mode data."""
+
+    def __init__(
+        self, station_df: pd.DataFrame, mode: str, res_floor: float, phase_floor: float
+    ) -> None:
+        self.station_df = station_df.copy(deep=True).reset_index(drop=True)
+        self.mode = mode
+        self._edits = pd.DataFrame(
+            {
+                "use": True,
+                "res_floor": 0.0,
+                "phase_floor": 0.0,
+            },
+            index=self.station_df.index,
+        )
+        self.data = pd.DataFrame()
+        self.set_floors(res_floor, phase_floor)
+
+    @staticmethod
+    def _validate_floors(res_floor: float, phase_floor: float) -> None:
+        if (
+            not np.isfinite([res_floor, phase_floor]).all()
+            or min(res_floor, phase_floor) < 0
+        ):
+            raise ValueError("Error floors must be finite and non-negative.")
+
+    def set_floors(self, res_floor: float, phase_floor: float) -> None:
+        self._validate_floors(res_floor, phase_floor)
+        sim = Simpeg1D(
+            mt_dataframe=self.station_df.copy(deep=True),
+            mode=_MODE_MAP[self.mode],
+            resistivity_error=res_floor,
+            phase_error=phase_floor,
+        )
+        data = sim._sub_df.copy()
+        if not data.index.is_unique or not data.index.isin(self._edits.index).all():
+            raise ValueError("Inversion data rows cannot be matched to station data.")
+        data["row_id"] = data.index
+        data["use"] = self._edits.loc[data.index, "use"].to_numpy()
+        data["res_error"] = np.maximum(
+            data["res_error"].to_numpy(dtype=float),
+            np.abs(data["res"].to_numpy(dtype=float))
+            * self._edits.loc[data.index, "res_floor"].to_numpy(dtype=float)
+            / 100.0,
+        )
+        data["phase_error"] = np.maximum(
+            data["phase_error"].to_numpy(dtype=float),
+            self._edits.loc[data.index, "phase_floor"].to_numpy(dtype=float),
+        )
+        self.data = data.reset_index(drop=True)
+
+    def set_mask(self, indices: list[int], masked: bool) -> None:
+        row_ids = self.data.iloc[indices]["row_id"].to_numpy()
+        self._edits.loc[row_ids, "use"] = not masked
+        self.data.loc[indices, "use"] = not masked
+
+    def set_selected_floors(
+        self, indices: list[int], res_floor: float, phase_floor: float
+    ) -> None:
+        self._validate_floors(res_floor, phase_floor)
+        row_ids = self.data.iloc[indices]["row_id"].to_numpy()
+        self._edits.loc[row_ids, "res_floor"] = np.maximum(
+            self._edits.loc[row_ids, "res_floor"], res_floor
+        )
+        self._edits.loc[row_ids, "phase_floor"] = np.maximum(
+            self._edits.loc[row_ids, "phase_floor"], phase_floor
+        )
+        self.data.loc[indices, "res_error"] = np.maximum(
+            self.data.loc[indices, "res_error"],
+            np.abs(self.data.loc[indices, "res"]) * res_floor / 100.0,
+        )
+        self.data.loc[indices, "phase_error"] = np.maximum(
+            self.data.loc[indices, "phase_error"], phase_floor
+        )
+
+    def inversion_data(self) -> pd.DataFrame:
+        return self.data.loc[
+            self.data["use"],
+            ["frequency", "res", "res_error", "phase", "phase_error"],
+        ].copy()
 
 
 class Simpeg1DPanelApp(param.Parameterized):
@@ -37,6 +127,9 @@ class Simpeg1DPanelApp(param.Parameterized):
         self._mt_data = mt_data
         self._simpeg = None
         self._station_df_full = None
+        self._adapter = None
+        self._loaded_station = None
+        self._floor_error = None
         self._data_df = pd.DataFrame(
             columns=["frequency", "res", "res_error", "phase", "phase_error", "use"]
         )
@@ -62,9 +155,10 @@ class Simpeg1DPanelApp(param.Parameterized):
         self._load_button.on_click(self._on_load_station_clicked)
 
         self._res_model_error_widget = pn.widgets.FloatInput(
-            name="Res model error (%)",
+            name="Res error floor (%)",
             value=10.0,
             step=0.5,
+            start=0.0,
             width=170,
         )
         self._res_model_error_widget.param.watch(
@@ -72,9 +166,10 @@ class Simpeg1DPanelApp(param.Parameterized):
         )
 
         self._phase_model_error_widget = pn.widgets.FloatInput(
-            name="Phase model error (deg)",
+            name="Phase error floor (deg)",
             value=2.5,
             step=0.1,
+            start=0.0,
             width=170,
         )
         self._phase_model_error_widget.param.watch(
@@ -82,30 +177,37 @@ class Simpeg1DPanelApp(param.Parameterized):
         )
 
         self._selected_res_error_widget = pn.widgets.FloatInput(
-            name="Selected res error add (%)",
+            name="Selected res error floor (%)",
             value=10.0,
             step=0.5,
+            start=0.0,
             width=180,
         )
         self._selected_phase_error_widget = pn.widgets.FloatInput(
-            name="Selected phase error add (deg)",
+            name="Selected phase error floor (deg)",
             value=2.5,
             step=0.1,
+            start=0.0,
             width=190,
         )
         self._apply_error_button = pn.widgets.Button(
-            name="Apply Errors to Selected",
+            name="Apply Floors to Selected",
             button_type="warning",
             width=220,
         )
         self._apply_error_button.on_click(self._on_apply_errors_clicked)
 
-        self._delete_selected_button = pn.widgets.Button(
-            name="Delete Selected Points",
-            button_type="danger",
-            width=180,
+        self._mask_selected_button = pn.widgets.Button(
+            name="Mask Selected",
+            button_type="warning",
+            width=150,
         )
-        self._delete_selected_button.on_click(self._on_delete_selected_clicked)
+        self._mask_selected_button.on_click(self._on_mask_selected_clicked)
+        self._unmask_selected_button = pn.widgets.Button(
+            name="Unmask Selected",
+            width=150,
+        )
+        self._unmask_selected_button.on_click(self._on_unmask_selected_clicked)
 
         self._n_layers_widget = pn.widgets.IntInput(
             name="N layers",
@@ -221,28 +323,14 @@ class Simpeg1DPanelApp(param.Parameterized):
         )
         self._output = pn.pane.Markdown("", styles={"color": "#333"})
 
-        self._data_table = pn.widgets.Tabulator(
-            self._data_df,
-            selectable="checkbox",
-            pagination="local",
-            page_size=15,
-            show_index=False,
-            sizing_mode="stretch_width",
-            editors={
-                "res_error": {"type": "number", "step": 0.01},
-                "phase_error": {"type": "number", "step": 0.01},
-                "use": {"type": "tickCross"},
-            },
-            hidden_columns=[],
-        )
-        self._data_table.param.watch(self._on_table_value_changed, "value")
-
         self._response_plot = pn.pane.Bokeh(sizing_mode="stretch_width", min_height=760)
         self._model_plot = pn.pane.Bokeh(
             sizing_mode="stretch_width", min_height=760, max_width=200
         )
 
         self._refresh_station_options()
+        self._station_widget.param.watch(self._on_station_or_mode_changed, "value")
+        self._mode_widget.param.watch(self._on_station_or_mode_changed, "value")
 
     @staticmethod
     def _sanitize_station_dataframe(df: pd.DataFrame) -> pd.DataFrame:
@@ -283,24 +371,24 @@ class Simpeg1DPanelApp(param.Parameterized):
         """Set MTData reference and refresh station picker options."""
 
         self._mt_data = mt_data
+        self._simpeg = None
+        self._adapter = None
+        self._loaded_station = None
+        self._floor_error = None
+        self._station_df_full = None
+        self._data_df = pd.DataFrame(
+            columns=["frequency", "res", "res_error", "phase", "phase_error", "use"]
+        )
+        self._response_plot.object = None
+        self._model_plot.object = None
+        self._output.object = ""
         self._refresh_station_options()
         if mt_data is None:
-            self._simpeg = None
-            self._data_df = pd.DataFrame(
-                columns=[
-                    "frequency",
-                    "res",
-                    "res_error",
-                    "phase",
-                    "phase_error",
-                    "use",
-                ]
-            )
-            self._data_table.value = self._data_df
-            self._response_plot.object = None
-            self._model_plot.object = None
             self._status.object = "_Load MT data in the Data tab first._"
             self._status.styles = {"color": "#777"}
+        else:
+            self._status.object = "_Load a station to begin 1D modeling._"
+            self._status.styles = {"color": "#555"}
 
     def _refresh_station_options(self) -> None:
         if self._mt_data is None:
@@ -312,23 +400,47 @@ class Simpeg1DPanelApp(param.Parameterized):
         self._station_widget.options = paths
         self._station_widget.value = paths[0] if paths else None
 
+    def _on_station_or_mode_changed(self, _event=None) -> None:
+        if self._adapter is not None and (
+            self._station_widget.value != self._loaded_station
+            or self._mode_widget.value != self._adapter.mode
+        ):
+            if self._simpeg is not None:
+                self._invalidate_results()
+                self._refresh_plots()
+            self._status.object = (
+                "⚠️ Load the selected station and mode before inversion."
+            )
+            self._status.styles = {"color": "#7a5200"}
+
     def _update_data_errors(self):
-        if self._data_df is None or self._data_df.empty:
+        if self._adapter is None:
             return
 
-        res_pct = float(self._res_model_error_widget.value)
-        phase_abs = float(self._phase_model_error_widget.value)
-
-        self._data_df["res_error"] = np.maximum(
-            self._data_df["res_error"].astype(float),
-            np.abs(self._data_df["res"].astype(float)) * res_pct / 100.0,
-        )
-        self._data_df["phase_error"] = np.maximum(
-            self._data_df["phase_error"].astype(float),
-            np.ones(len(self._data_df), dtype=float) * phase_abs,
-        )
-
+        try:
+            self._adapter.set_floors(
+                float(self._res_model_error_widget.value),
+                float(self._phase_model_error_widget.value),
+            )
+        except (TypeError, ValueError) as exc:
+            self._floor_error = str(exc)
+            self._status.object = (
+                f"❌ Error updating floors: `{type(exc).__name__}: {exc}`"
+            )
+            self._status.styles = {"color": "#b00020"}
+            return
+        self._floor_error = None
+        self._data_df = self._adapter.data
+        self._invalidate_results()
         self._refresh_plots()
+        if (
+            self._station_widget.value != self._loaded_station
+            or self._mode_widget.value != self._adapter.mode
+        ):
+            self._on_station_or_mode_changed()
+        else:
+            self._status.object = "✅ Error floors updated."
+            self._status.styles = {"color": "#1a6600"}
 
     def _on_load_station_clicked(self, _event=None) -> None:
         if self._mt_data is None:
@@ -342,30 +454,39 @@ class Simpeg1DPanelApp(param.Parameterized):
             self._status.styles = {"color": "#7a5200"}
             return
 
+        self._adapter = None
+        self._loaded_station = None
+        self._station_df_full = None
+        self._floor_error = None
+        self._data_df = pd.DataFrame(
+            columns=["frequency", "res", "res_error", "phase", "phase_error", "use"]
+        )
+        self._invalidate_results()
+        self._refresh_plots()
         try:
             mt_obj = self._mt_data.get_station(station_key, as_mt=True)
             mt_df_full = self._sanitize_station_dataframe(
                 mt_obj.to_dataframe().dataframe
             )
 
-            sim_mode = _MODE_MAP[self._mode_widget.value]
-            sim = Simpeg1D(
-                mt_dataframe=mt_df_full,
-                mode=sim_mode,
-                resistivity_error=float(self._res_model_error_widget.value),
-                phase_error=float(self._phase_model_error_widget.value),
+            adapter = _ModeDataAdapter(
+                mt_df_full,
+                self._mode_widget.value,
+                float(self._res_model_error_widget.value),
+                float(self._phase_model_error_widget.value),
             )
-            self._simpeg = sim
-            self._station_df_full = mt_df_full
-
-            self._data_df = sim._sub_df.copy()
-            self._data_df["use"] = True
-
-            self._data_table.value = self._data_df
+            self._simpeg = None
+            self._adapter = adapter
+            self._loaded_station = station_key
+            self._floor_error = None
+            self._station_df_full = adapter.station_df
+            self._data_df = adapter.data
             self._refresh_plots()
 
             self._output.object = ""
-            self._status.object = f"✅ Loaded station `{station_key}` in mode `{self._mode_widget.value}`."
+            self._status.object = (
+                f"✅ Loaded station `{station_key}` in mode `{self._mode_widget.value}`."
+            )
             self._status.styles = {"color": "#1a6600"}
         except Exception as exc:
             self._status.object = (
@@ -373,63 +494,52 @@ class Simpeg1DPanelApp(param.Parameterized):
             )
             self._status.styles = {"color": "#b00020"}
 
-    def _on_table_value_changed(self, _event=None) -> None:
-        if self._data_table.value is None:
-            return
-        self._data_df = self._data_table.value.copy()
-        self._refresh_plots()
+    def _invalidate_results(self) -> None:
+        self._simpeg = None
+        self._output.object = ""
 
-    def _on_delete_selected_clicked(self, _event=None) -> None:
-        if self._data_df is None or self._data_df.empty:
+    def _set_selected_mask(self, masked: bool) -> None:
+        if self._adapter is None or self._data_df.empty:
             return
 
-        selected = (
-            list(self._source.selected.indices) if self._source is not None else []
-        )
-        if not selected:
-            selected = list(self._data_table.selection or [])
-        if not selected:
-            self._status.object = "⚠️ Select one or more points to delete."
-            self._status.styles = {"color": "#7a5200"}
-
-            return
-
-        self._data_df = self._data_df.drop(self._data_df.index[selected]).reset_index(
-            drop=True
-        )
-        self._data_table.value = self._data_df
-        self._refresh_plots()
-        self._status.object = f"✅ Deleted {len(selected)} point(s)."
-        self._status.styles = {"color": "#1a6600"}
-
-    def _on_apply_errors_clicked(self, _event=None) -> None:
-        if self._data_df is None or self._data_df.empty:
-            return
-
-        selected = (
-            list(self._source.selected.indices) if self._source is not None else []
-        )
-        if not selected:
-            selected = list(self._data_table.selection or [])
+        selected = list(self._source.selected.indices)
         if not selected:
             self._status.object = "⚠️ Select one or more points first."
             self._status.styles = {"color": "#7a5200"}
             return
 
-        res_pct = float(self._selected_res_error_widget.value)
-        phase_abs = float(self._selected_phase_error_widget.value)
+        self._adapter.set_mask(selected, masked)
+        self._invalidate_results()
+        self._refresh_plots()
+        action = "Masked" if masked else "Unmasked"
+        self._status.object = f"✅ {action} {len(selected)} point(s)."
+        self._status.styles = {"color": "#1a6600"}
 
-        selected_res = self._data_df.loc[selected, "res"].to_numpy(dtype=float)
-        add_res_err = np.abs(selected_res) * res_pct / 100.0
-        cur_res_err = self._data_df.loc[selected, "res_error"].to_numpy(dtype=float)
+    def _on_mask_selected_clicked(self, _event=None) -> None:
+        self._set_selected_mask(True)
 
-        self._data_df.loc[selected, "res_error"] = np.maximum(cur_res_err, add_res_err)
-        self._data_df.loc[selected, "phase_error"] = np.maximum(
-            self._data_df.loc[selected, "phase_error"].to_numpy(dtype=float),
-            np.ones(len(selected), dtype=float) * phase_abs,
-        )
+    def _on_unmask_selected_clicked(self, _event=None) -> None:
+        self._set_selected_mask(False)
 
-        self._data_table.value = self._data_df
+    def _on_apply_errors_clicked(self, _event=None) -> None:
+        if self._adapter is None or self._data_df.empty:
+            return
+
+        selected = list(self._source.selected.indices)
+        if not selected:
+            self._status.object = "⚠️ Select one or more points first."
+            self._status.styles = {"color": "#7a5200"}
+            return
+
+        try:
+            res_pct = float(self._selected_res_error_widget.value)
+            phase_abs = float(self._selected_phase_error_widget.value)
+            self._adapter.set_selected_floors(selected, res_pct, phase_abs)
+        except (TypeError, ValueError) as exc:
+            self._status.object = f"❌ Error updating selected floors: `{exc}`"
+            self._status.styles = {"color": "#b00020"}
+            return
+        self._invalidate_results()
         self._refresh_plots()
         self._status.object = (
             f"✅ Updated error bars for {len(selected)} selected point(s)."
@@ -438,9 +548,12 @@ class Simpeg1DPanelApp(param.Parameterized):
 
     def _build_response_figure(self):
         if self._data_df is None or self._data_df.empty:
+            self._source = ColumnDataSource(data={})
             return None
 
         plot_df = self._data_df.copy()
+        plot_df["point_color"] = np.where(plot_df["use"], "#325ea8", "#999999")
+        plot_df["phase_color"] = np.where(plot_df["use"], "#b24b3f", "#999999")
         plot_df["period"] = 1.0 / plot_df["frequency"].astype(float)
         plot_df["phase_plot"] = np.where(
             plot_df["phase"] < 0, plot_df["phase"] + 180.0, plot_df["phase"]
@@ -455,7 +568,7 @@ class Simpeg1DPanelApp(param.Parameterized):
         self._source = ColumnDataSource(plot_df)
 
         res_fig = figure(
-            title="Apparent Resistivity",
+            title=f"Apparent Resistivity ({self._adapter.mode})",
             x_axis_type="log",
             y_axis_type="log",
             tools="pan,wheel_zoom,box_zoom,reset,save,tap,box_select,lasso_select",
@@ -464,7 +577,9 @@ class Simpeg1DPanelApp(param.Parameterized):
             width=1000,
             # sizing_mode="stretch_width",
         )
-        res_fig.scatter("period", "res", source=self._source, size=7, color="#325ea8")
+        res_fig.scatter(
+            "period", "res", source=self._source, size=7, color="point_color"
+        )
 
         res_whisker = Whisker(
             source=self._source,
@@ -487,7 +602,7 @@ class Simpeg1DPanelApp(param.Parameterized):
             # sizing_mode="stretch_width",
         )
         phase_fig.scatter(
-            "period", "phase_plot", source=self._source, size=7, color="#b24b3f"
+            "period", "phase_plot", source=self._source, size=7, color="phase_color"
         )
         phase_whisker = Whisker(
             source=self._source,
@@ -550,9 +665,24 @@ class Simpeg1DPanelApp(param.Parameterized):
         self._model_plot.object = model_fig
 
     def _on_run_clicked(self, _event=None) -> None:
-        if self._station_df_full is None:
+        if self._adapter is None or self._station_df_full is None:
             self._status.object = "⚠️ Load station data before running inversion."
             self._status.styles = {"color": "#7a5200"}
+            return
+
+        if (
+            self._station_widget.value != self._loaded_station
+            or self._mode_widget.value != self._adapter.mode
+        ):
+            self._status.object = (
+                "⚠️ Load the selected station and mode before inversion."
+            )
+            self._status.styles = {"color": "#7a5200"}
+            return
+
+        if self._floor_error is not None:
+            self._status.object = f"❌ Invalid error floors: `{self._floor_error}`"
+            self._status.styles = {"color": "#b00020"}
             return
 
         if self._data_df is None or self._data_df.empty:
@@ -565,8 +695,8 @@ class Simpeg1DPanelApp(param.Parameterized):
             self._status.styles = {"color": "#555"}
 
             sim = Simpeg1D(
-                mt_dataframe=self._station_df_full,
-                mode=_MODE_MAP[self._mode_widget.value],
+                mt_dataframe=self._station_df_full.copy(deep=True),
+                mode=_MODE_MAP[self._adapter.mode],
                 resistivity_error=float(self._res_model_error_widget.value),
                 phase_error=float(self._phase_model_error_widget.value),
             )
@@ -576,13 +706,11 @@ class Simpeg1DPanelApp(param.Parameterized):
             sim.rho_initial = float(self._rho_initial_widget.value)
             sim.rho_reference = float(self._rho_reference_widget.value)
 
-            run_df = self._data_df[self._data_df["use"]].copy()
+            run_df = self._adapter.inversion_data()
             if run_df.empty:
                 raise ValueError("All points are disabled. Enable at least one row.")
 
-            sim._sub_df = run_df[
-                ["frequency", "res", "res_error", "phase", "phase_error"]
-            ].copy()
+            sim._sub_df = run_df
 
             sim.run_fixed_layer_inversion(
                 maxIter=int(self._max_iter_widget.value),
@@ -649,10 +777,15 @@ class Simpeg1DPanelApp(param.Parameterized):
             ),
             pn.Row(
                 self._apply_error_button,
-                self._delete_selected_button,
+                self._mask_selected_button,
+                self._unmask_selected_button,
                 align="end",
             ),
-            self._data_table,
+            pn.pane.Markdown(
+                "_Select points on either plot. Masked points are gray and are "
+                "excluded from the inversion; edits do not change the station data._",
+                styles={"color": "#777", "font-size": "0.85em"},
+            ),
             pn.layout.Divider(),
             pn.pane.Markdown("#### Model Parameters"),
             pn.Row(

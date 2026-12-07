@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+
 panel = pytest.importorskip("panel")
 
 from mtpy.imaging.bokeh_plots.panel_simpeg1d_app import Simpeg1DPanelApp
@@ -74,9 +75,16 @@ def patch_fake_simpeg(monkeypatch):
                 {
                     "frequency": mt_dataframe["frequency"].to_numpy(dtype=float),
                     "res": mt_dataframe[res_col].to_numpy(dtype=float),
-                    "res_error": mt_dataframe[res_err_col].to_numpy(dtype=float),
+                    "res_error": np.maximum(
+                        mt_dataframe[res_err_col].to_numpy(dtype=float),
+                        mt_dataframe[res_col].to_numpy(dtype=float)
+                        * resistivity_error
+                        / 100,
+                    ),
                     "phase": mt_dataframe[phase_col].to_numpy(dtype=float),
-                    "phase_error": mt_dataframe[phase_err_col].to_numpy(dtype=float),
+                    "phase_error": np.maximum(
+                        mt_dataframe[phase_err_col].to_numpy(dtype=float), phase_error
+                    ),
                 }
             )
 
@@ -142,17 +150,23 @@ def test_load_station_data_creates_working_dataframe(
 
 
 @pytest.mark.plotting
-def test_delete_selected_points_removes_rows(sample_station_df, patch_fake_simpeg):
+def test_mask_and_unmask_selected_points(sample_station_df, patch_fake_simpeg):
     app = Simpeg1DPanelApp()
+    app.view.get_root()
     app.set_mt_data(_mock_mt_data(sample_station_df))
     app._mode_widget.value = "xy"
     app._on_load_station_clicked()
 
     n0 = len(app._data_df)
     app._source.selected.indices = [0, 2]
-    app._on_delete_selected_clicked()
+    app._on_mask_selected_clicked()
 
-    assert len(app._data_df) == n0 - 2
+    assert len(app._data_df) == n0
+    assert app._data_df["use"].tolist() == [False, True, False, True]
+    assert app._source.data["point_color"][0] == "#999999"
+    app._source.selected.indices = [0]
+    app._on_unmask_selected_clicked()
+    assert app._data_df["use"].tolist() == [True, True, False, True]
 
 
 @pytest.mark.plotting
@@ -172,6 +186,119 @@ def test_apply_errors_updates_selected_rows(sample_station_df, patch_fake_simpeg
 
     assert float(app._data_df.loc[0, "res_error"]) >= before_res_err
     assert float(app._data_df.loc[0, "phase_error"]) >= before_phase_err
+
+
+@pytest.mark.plotting
+def test_floor_changes_preserve_selected_edits_and_allow_lowering(
+    sample_station_df, patch_fake_simpeg
+):
+    app = Simpeg1DPanelApp()
+    app.set_mt_data(_mock_mt_data(sample_station_df))
+    app._mode_widget.value = "xy"
+    app._on_load_station_clicked()
+    app._source.selected.indices = [1]
+    app._selected_res_error_widget.value = 25.0
+    app._selected_phase_error_widget.value = 5.0
+    app._on_apply_errors_clicked()
+    app._source.selected.indices = [2]
+    app._on_mask_selected_clicked()
+
+    app._res_model_error_widget.value = 50.0
+    app._phase_model_error_widget.value = 8.0
+    app._res_model_error_widget.value = 10.0
+    app._phase_model_error_widget.value = 2.5
+
+    assert app._data_df.loc[1, "res_error"] == pytest.approx(5.0)
+    assert app._data_df.loc[1, "phase_error"] == pytest.approx(5.0)
+    assert app._data_df.loc[0, "res_error"] == pytest.approx(1.0)
+    assert not app._data_df.loc[2, "use"]
+
+
+@pytest.mark.plotting
+def test_changed_mode_requires_reload_before_inversion(
+    sample_station_df, patch_fake_simpeg
+):
+    app = Simpeg1DPanelApp()
+    app.set_mt_data(_mock_mt_data(sample_station_df))
+    app._mode_widget.value = "xy"
+    app._on_load_station_clicked()
+    app._mode_widget.value = "yx"
+    app._on_run_clicked()
+    assert "Load the selected station and mode" in app._status.object
+    assert app._simpeg is None
+
+
+@pytest.mark.plotting
+def test_all_masked_cannot_run_and_unmask_restores_inversion(
+    sample_station_df, patch_fake_simpeg
+):
+    app = Simpeg1DPanelApp()
+    app.set_mt_data(_mock_mt_data(sample_station_df))
+    app._mode_widget.value = "xy"
+    app._on_load_station_clicked()
+    app._source.selected.indices = list(range(len(app._data_df)))
+    app._on_mask_selected_clicked()
+    app._on_run_clicked()
+    assert "All points are disabled" in app._status.object
+    app._source.selected.indices = [0]
+    app._on_unmask_selected_clicked()
+    app._on_run_clicked()
+    assert "Inversion complete" in app._status.object
+    assert len(app._simpeg._sub_df) == 1
+
+
+@pytest.mark.plotting
+@pytest.mark.parametrize("mode", ["xy", "yx", "det"])
+def test_real_mode_edits_are_inversion_only(mode, monkeypatch):
+    import mtpy_data
+    import xarray as xr
+
+    from mtpy.core.mt_data import MTData
+    from mtpy.modeling.simpeg.recipes.inversion_1d import Simpeg1D
+
+    data = MTData()
+    data.add_stations([str(mtpy_data.GRID / "gv100.edi")])
+    path = data.station_paths[0]
+    original = data.get_station(path).copy(deep=True)
+    app = Simpeg1DPanelApp()
+    app.set_mt_data(data)
+    app._mode_widget.value = mode
+    app._on_load_station_clicked()
+    assert "Loaded station" in app._status.object, app._status.object
+    assert len(app._data_df) > 2
+
+    app._source.selected.indices = [0]
+    app._selected_res_error_widget.value = 50.0
+    app._selected_phase_error_widget.value = 20.0
+    app._on_apply_errors_clicked()
+    app._source.selected.indices = [1]
+    app._on_mask_selected_clicked()
+    app._res_model_error_widget.value = 30.0
+    app._phase_model_error_widget.value = 15.0
+    expected = app._data_df.loc[
+        app._data_df["use"],
+        ["frequency", "res", "res_error", "phase", "phase_error"],
+    ].copy()
+    assert expected.iloc[0]["res_error"] >= abs(expected.iloc[0]["res"]) * 0.5
+    assert expected.iloc[0]["phase_error"] >= 20.0
+    assert (expected["res_error"] / abs(expected["res"]) >= 0.3 - 1e-12).all()
+    assert (expected["phase_error"] >= 15.0).all()
+
+    captured = {}
+
+    def run_stub(sim, **kwargs):
+        captured["data"] = sim._sub_df.copy()
+        captured["mode"] = sim.mode
+        sim.output_dict = {1: {}}
+
+    monkeypatch.setattr(Simpeg1D, "run_fixed_layer_inversion", run_stub)
+    monkeypatch.setattr(app, "_refresh_plots", lambda: None)
+    app._on_run_clicked()
+
+    assert "Inversion complete" in app._status.object, app._status.object
+    assert captured["mode"] == {"xy": "te", "yx": "tm", "det": "det"}[mode]
+    pd.testing.assert_frame_equal(captured["data"], expected)
+    xr.testing.assert_identical(data.get_station(path).copy(deep=True), original)
 
 
 @pytest.mark.plotting
