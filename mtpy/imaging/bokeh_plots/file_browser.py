@@ -76,6 +76,8 @@ class FileBrowser(pn.viewable.Viewer):
     storage_options : dict
         Extra arguments forwarded to :func:`fsspec.core.url_to_fs`
         (credentials, ``anon=True`` for public S3, …).
+    directory_only : bool
+        Browse folders without displaying or selecting files.
     """
 
     value = param.List(default=[], doc="Selected file paths / URLs.")
@@ -86,6 +88,7 @@ class FileBrowser(pn.viewable.Viewer):
     max_depth = param.Integer(default=5, bounds=(1, 20))
     max_results = param.Integer(default=2000, bounds=(10, 100000))
     storage_options = param.Dict(default={})
+    directory_only = param.Boolean(default=False, constant=True)
 
     def __init__(self, **params: Any) -> None:
         params.setdefault("directory", str(Path.home()))
@@ -153,6 +156,8 @@ class FileBrowser(pn.viewable.Viewer):
         for info in fs.ls(root, detail=True):
             if info.get("type") == "directory":
                 dirs.append(str(info["name"]).rstrip("/").rsplit("/", 1)[-1])
+        if self.directory_only:
+            return [], sorted(dirs, key=str.lower), False
         if self.recursive:
             entries = fs.find(root, maxdepth=self.max_depth, detail=True)
         else:
@@ -229,6 +234,13 @@ class FileBrowser(pn.viewable.Viewer):
         )
 
     def __panel__(self) -> pn.viewable.Viewable:
+        if self.directory_only:
+            return pn.Column(
+                pn.Row(self._location, self._up),
+                self._subdirs,
+                self._message,
+                sizing_mode="stretch_width",
+            )
         return pn.Column(
             pn.Row(self._location, self._up),
             self._subdirs,
@@ -267,7 +279,11 @@ class FileBrowser(pn.viewable.Viewer):
             rows, dirs, truncated = [], [], False
             self._message.object = f"⚠️ `{type(exc).__name__}`: {exc}"
         else:
-            note = f"{len(rows)} file(s) shown"
+            note = (
+                "Select the current folder above"
+                if self.directory_only
+                else f"{len(rows)} file(s) shown"
+            )
             if truncated:
                 note += f" (limited to {self.max_results}; refine the search)"
             if self.recursive:

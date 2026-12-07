@@ -740,7 +740,8 @@ def test_save_writes_mt_data_to_mth5(tmp_path):
     app._save_button.disabled = False
 
     output_file = tmp_path / "output.h5"
-    app._save_filename_widget.value = str(output_file)
+    app._save_folder_selector.directory = str(tmp_path)
+    app._save_filename_widget.value = output_file.name
 
     mock_collection = MagicMock()
 
@@ -762,64 +763,71 @@ def test_save_writes_mt_data_to_mth5(tmp_path):
 def test_save_path_follows_data_file_selector_directory(tmp_path):
     """Browsing to a folder in the data file selector retargets the save path."""
     app = _make_app()
-    app._save_filename_widget.value = str(tmp_path / "keep_name.h5")
+    app._save_filename_widget.value = "keep_name.h5"
 
     other = tmp_path / "sub"
     other.mkdir()
     app._file_selector.directory = str(other)
-    assert Path(app._save_filename_widget.value) == other / "keep_name.h5"
-    assert Path(app._save_file_selector.directory) == other
+    assert app._save_filename_widget.value == "keep_name.h5"
+    assert Path(app._save_folder_selector.directory) == other
 
 
 @pytest.mark.plotting
-def test_save_browser_folder_and_existing_file(tmp_path):
+def test_save_browser_folder_and_filename(tmp_path):
     source = tmp_path / "source"
     output = tmp_path / "output"
     source.mkdir()
     output.mkdir()
     (output / "existing.h5").touch()
-    (output / "existing.dat").touch()
     app = MTDataApp(data_directory=str(source))
-    app._save_filename_widget.value = str(source / "new.h5")
+    app._save_filename_widget.value = "new.h5"
 
-    app._save_file_selector.directory = str(output)
-    assert Path(app._save_filename_widget.value) == output / "new.h5"
-    assert list(app._save_file_selector._listing["name"]) == ["existing.h5"]
-
-    app._save_file_selector._table.selection = [0]
-    assert Path(app._save_filename_widget.value) == output / "existing.h5"
-    assert app._save_file_selector._table.selectable == 1
-    assert not app._save_file_selector._select_all.visible
+    app._save_folder_selector.directory = str(tmp_path)
+    assert "output" in app._save_folder_selector._subdirs.options
+    app._save_folder_selector._subdirs.value = "output"
+    assert Path(app._save_folder_selector.directory) == output
+    assert app._save_filename_widget.value == "new.h5"
+    assert app._save_folder_selector._table not in app.sidebar.select()
     app._file_selector.directory = str(tmp_path)
-    assert Path(app._save_filename_widget.value) == output / "existing.h5"
-    assert app._save_file_selector._table in app.sidebar.select()
+    assert Path(app._save_folder_selector.directory) == output
 
     app._mt_data = MagicMock(spec=MTData)
     app._mt_data.station_paths = ["station"]
     with patch.object(app, "_save_to_mth5") as save:
         app._on_save_clicked(None)
-    save.assert_called_once_with(output / "existing.h5")
+    save.assert_called_once_with(output / "new.h5")
 
     app._save_format_widget.value = "ModEM (*.dat)"
-    assert app._save_file_selector.file_pattern == "*.dat"
-    assert list(app._save_file_selector._listing["name"]) == ["existing.dat"]
-    assert Path(app._save_filename_widget.value) == output / "existing.dat"
+    assert app._save_filename_widget.value == "new.dat"
+    with patch.object(app, "_save_to_modem") as save:
+        app._on_save_clicked(None)
+    save.assert_called_once_with(output / "new.dat")
+
+    app._save_filename_widget.value = "another"
+    with patch.object(app, "_save_to_modem") as save:
+        app._on_save_clicked(None)
+    save.assert_called_once_with(output / "another.dat")
+    assert str(output / "another.dat") in app._status.object
 
 
 @pytest.mark.plotting
 def test_save_rejects_remote_or_empty_destination(tmp_path):
     app = MTDataApp(data_directory=str(tmp_path))
     app._mt_data = MagicMock(spec=MTData)
-    before = app._save_filename_widget.value
-    app._save_file_selector.value = ["memory://bucket/output.h5"]
-    assert app._save_filename_widget.value == before
+    app._save_folder_selector.directory = "memory://bucket"
     assert "remote" in app._status.object
 
     with patch.object(app, "_save_to_mth5") as save:
-        for path in ("", "s3://bucket/output.h5"):
+        app._on_save_clicked(None)
+        assert "local save folder" in app._status.object
+        app._save_folder_selector.directory = str(tmp_path / "missing")
+        app._on_save_clicked(None)
+        assert "local save folder" in app._status.object
+        app._save_folder_selector.directory = str(tmp_path)
+        for path in ("", "s3://bucket/output.h5", "../output.h5", r"..\output.h5"):
             app._save_filename_widget.value = path
             app._on_save_clicked(None)
-            assert "local output filename" in app._status.object
+            assert "filename without a path" in app._status.object
     save.assert_not_called()
 
 

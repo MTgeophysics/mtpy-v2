@@ -511,21 +511,19 @@ class MTDataApp(param.Parameterized):
 
         self._save_filename_widget = pn.widgets.TextInput(
             name="Output filename",
-            value=str(Path(self._file_selector.directory) / "mt_collection.h5"),
+            value="mt_collection.h5",
             placeholder="e.g. my_survey.h5",
             width=320,
         )
         self._save_destination_chosen = False
         self._syncing_save_directory = False
-        self._save_file_selector = FileBrowser(
-            directory=self._file_selector.directory, file_pattern="*.h5"
+        self._save_folder_selector = FileBrowser(
+            directory=self._file_selector.directory, directory_only=True
         )
-        self._save_file_selector._table.selectable = 1
-        self._save_file_selector._select_all.visible = False
-        self._save_file_selector.param.watch(
+        self._save_folder_selector._location.name = "Save folder"
+        self._save_folder_selector.param.watch(
             self._on_save_browser_directory_changed, "directory"
         )
-        self._save_file_selector.param.watch(self._on_save_file_selected, "value")
         self._save_button = pn.widgets.Button(
             name="Save",
             button_type="success",
@@ -1335,39 +1333,23 @@ class MTDataApp(param.Parameterized):
 
     def _on_save_format_changed(self, event: param.parameterized.Event) -> None:
         """Update filename extension based on selected save format."""
-        format_name = event.new
         current = Path(self._save_filename_widget.value.strip() or "mt_collection.h5")
         base_name = current.stem or "mt_collection"
-
-        # Determine the new extension and default filename
-        if "MTH5" in format_name:
-            extension = ".h5"
-            default_name = "mt_collection"
-        elif "ModEM" in format_name:
-            extension = ".dat"
-            default_name = "ModEM_data"
-        elif "Occam2D" in format_name:
-            extension = ".dat"
-            default_name = "Occam2DData"
-        elif "SimPEG 2D" in format_name:
-            extension = ".txt"
-            default_name = "simpeg_2d_data"
-        elif "SimPEG 3D" in format_name:
-            extension = ".txt"
-            default_name = "simpeg_3d_data"
-        else:
-            extension = ".h5"
-            default_name = "mt_collection"
-
-        new_path = (
-            Path(self._save_filename_widget.value.strip()).parent
-            / f"{base_name}{extension}"
-        )
-        self._save_filename_widget.value = str(new_path)
-        self._save_file_selector.file_pattern = f"*{extension}"
+        extension = self._save_extension(event.new)
+        self._save_filename_widget.value = f"{base_name}{extension}"
 
         # Update the button label to reflect the format
-        self._save_button.name = f"Save to {format_name.split('(')[0].strip()}"
+        self._save_button.name = f"Save to {event.new.split('(')[0].strip()}"
+
+    @staticmethod
+    def _save_extension(save_format: str) -> str:
+        return {
+            "MTH5 (*.h5)": ".h5",
+            "ModEM (*.dat)": ".dat",
+            "Occam2D (*.dat)": ".dat",
+            "SimPEG 2D": ".txt",
+            "SimPEG 3D": ".txt",
+        }[save_format]
 
     def _on_save_directory_changed(self, event: param.parameterized.Event) -> None:
         """Follow the source folder until a save destination is chosen."""
@@ -1375,12 +1357,9 @@ class MTDataApp(param.Parameterized):
             return
         self._syncing_save_directory = True
         try:
-            self._save_file_selector.directory = event.new
+            self._save_folder_selector.directory = event.new
         finally:
             self._syncing_save_directory = False
-        current = Path(self._save_filename_widget.value.strip() or "mt_collection.h5")
-        name = current.name or "mt_collection.h5"
-        self._save_filename_widget.value = str(Path(event.new) / name)
 
     def _on_save_browser_directory_changed(
         self, event: param.parameterized.Event
@@ -1393,22 +1372,6 @@ class MTDataApp(param.Parameterized):
             )
             return
         self._save_destination_chosen = True
-        current = Path(self._save_filename_widget.value.strip() or "mt_collection.h5")
-        self._save_filename_widget.value = str(Path(event.new) / current.name)
-
-    def _on_save_file_selected(self, event: param.parameterized.Event) -> None:
-        if not event.new:
-            return
-        selected = event.new[-1]
-        if is_remote(selected):
-            self._set_status(
-                "⚠️ Saving to remote locations is not supported.", warning=True
-            )
-            return
-        self._save_destination_chosen = True
-        self._save_filename_widget.value = selected
-        if len(event.new) > 1:
-            self._save_file_selector.value = [selected]
 
     def _on_save_clicked(self, event: param.parameterized.Event) -> None:
         """Save current MTData to the selected format."""
@@ -1417,11 +1380,23 @@ class MTDataApp(param.Parameterized):
             return
 
         output_name = self._save_filename_widget.value.strip()
-        if not output_name or is_remote(output_name):
-            self._set_status("⚠️ Enter a local output filename.", warning=True)
+        if (
+            not output_name
+            or output_name in (".", "..")
+            or "/" in output_name
+            or "\\" in output_name
+            or Path(output_name).drive
+        ):
+            self._set_status("⚠️ Enter a filename without a path.", warning=True)
             return
-        output_path = Path(output_name)
+        folder = self._save_folder_selector.directory
+        if is_remote(folder) or not Path(folder).is_dir():
+            self._set_status("⚠️ Select an existing local save folder.", warning=True)
+            return
+        output_path = Path(folder) / output_name
         save_format = self._save_format_widget.value
+        if not output_path.suffix:
+            output_path = output_path.with_suffix(self._save_extension(save_format))
 
         self._save_button.disabled = True
         self._set_status(f"⏳ Saving to `{output_path}`…")
@@ -1901,11 +1876,11 @@ class MTDataApp(param.Parameterized):
             pn.pane.Markdown("### Save"),
             self._save_format_widget,
             pn.pane.Markdown(
-                "_Browse a local folder or select an existing file. "
+                "_Choose a local folder and enter a filename. "
                 "Saving to an existing file may overwrite it._",
                 styles={"color": "#777", "font-size": "0.8em"},
             ),
-            self._save_file_selector,
+            self._save_folder_selector,
             self._save_filename_widget,
             self._save_button,
             sizing_mode="stretch_width",
