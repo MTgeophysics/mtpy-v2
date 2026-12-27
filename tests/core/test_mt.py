@@ -51,6 +51,20 @@ class TestMTBasic:
         mt = MT(coordinate_reference_frame=input_value)
         assert mt.coordinate_reference_frame == expected
 
+    @pytest.mark.parametrize("sign, expected", [("+", "NED"), ("-", "ENU")])
+    @pytest.mark.parametrize("template", ["{}", "exp({}iwt)", "exp({} i\\omega t)"])
+    def test_coordinate_reference_frame_from_metadata(
+        self, basic_mt, template, sign, expected
+    ):
+        """Test all sign conventions that mt_metadata accepts, e.g. from an EDI file."""
+        basic_mt.station_metadata.transfer_function.sign_convention = template.format(
+            sign
+        )
+        assert basic_mt.coordinate_reference_frame == expected
+
+        basic_mt.coordinate_reference_frame = template.format(sign)
+        assert basic_mt.coordinate_reference_frame == expected
+
     def test_clone_empty(self, basic_mt):
         """Test cloning MT object without transfer function data."""
         new_mt = basic_mt.clone_empty()

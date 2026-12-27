@@ -78,6 +78,14 @@ class TestMTDataInitialization:
                 == "ENU"
             )
 
+    @pytest.mark.parametrize(
+        "value, expected", [("exp(+iwt)", "NED"), ("exp(-iwt)", "ENU")]
+    )
+    def test_coordinate_reference_frame_set_sign_convention(self, value, expected):
+        tree = MTData(coordinate_reference_frame=value)
+
+        assert tree.coordinate_reference_frame == expected
+
     def test_impedance_units_set_propagates_to_stations(self, loaded_profile_mt):
         tree = MTData()
         station_path = tree.add_station(loaded_profile_mt)
