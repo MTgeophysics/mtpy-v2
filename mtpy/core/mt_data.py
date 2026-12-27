@@ -60,6 +60,8 @@ COORDINATE_REFERENCE_FRAME_OPTIONS = {
     "exp(+i\\omega t)": "ned",
     "exp(- i\\omega t)": "enu",
     "exp(-i\\omega t)": "enu",
+    "exp(+iwt)": "ned",
+    "exp(-iwt)": "enu",
     None: "ned",
 }
 
