@@ -30,6 +30,7 @@ from bokeh.layouts import column
 from bokeh.models import (
     ColumnDataSource,
     CustomJS,
+    GlyphRenderer,
     HoverTool,
     LogColorMapper,
     PointDrawTool,
@@ -309,6 +310,20 @@ class Simpeg1DPanelApp(param.Parameterized):
             width=180,
         )
         self._load_button.on_click(self._on_load_station_clicked)
+
+        self._model_visibility_buttons = {
+            "forward": pn.widgets.Toggle(
+                name="Forward Model", value=True, button_type="success"
+            ),
+            "inversion": pn.widgets.Toggle(
+                name="Inversion Model", value=True, button_type="success"
+            ),
+            "editable": pn.widgets.Toggle(
+                name="Editable Inversion", value=True, button_type="success"
+            ),
+        }
+        for button in self._model_visibility_buttons.values():
+            button.param.watch(self._on_model_visibility_changed, "value")
 
         self._res_model_error_widget = pn.widgets.FloatInput(
             name="Res error floor (%)",
@@ -1191,6 +1206,7 @@ class Simpeg1DPanelApp(param.Parameterized):
                 line_width=2,
                 line_dash="dashed",
                 legend_label="Forward model",
+                name="forward",
             )
             phase_fig.line(
                 "period",
@@ -1200,6 +1216,7 @@ class Simpeg1DPanelApp(param.Parameterized):
                 line_width=2,
                 line_dash="dashed",
                 legend_label="Forward model",
+                name="forward",
             )
 
         if self._inversion_copy_resistivity is not None:
@@ -1211,6 +1228,7 @@ class Simpeg1DPanelApp(param.Parameterized):
                 line_width=2,
                 line_dash="dashed",
                 legend_label="Editable inversion copy",
+                name="editable",
             )
             phase_fig.line(
                 "period",
@@ -1220,6 +1238,7 @@ class Simpeg1DPanelApp(param.Parameterized):
                 line_width=2,
                 line_dash="dashed",
                 legend_label="Editable inversion copy",
+                name="editable",
             )
 
         if self._simpeg is not None and self._simpeg.output_dict:
@@ -1228,10 +1247,20 @@ class Simpeg1DPanelApp(param.Parameterized):
             p = self._simpeg.periods.to_numpy(dtype=float)
             phase_model = self._simpeg._phase_for_plotting(dpred[:, 1])
             res_fig.line(
-                p, dpred[:, 0], color="#1f7a1f", line_width=2, legend_label="Inversion"
+                p,
+                dpred[:, 0],
+                color="#1f7a1f",
+                line_width=2,
+                legend_label="Inversion",
+                name="inversion",
             )
             phase_fig.line(
-                p, phase_model, color="#1f7a1f", line_width=2, legend_label="Inversion"
+                p,
+                phase_model,
+                color="#1f7a1f",
+                line_width=2,
+                legend_label="Inversion",
+                name="inversion",
             )
 
         return column(res_fig, phase_fig, sizing_mode="stretch_width")
@@ -1278,6 +1307,7 @@ class Simpeg1DPanelApp(param.Parameterized):
                 line_width=2,
                 color="#111111",
                 legend_label="Inversion",
+                name="inversion",
             )
         drag_renderers = []
         if self._manual_resistivity is not None:
@@ -1289,6 +1319,7 @@ class Simpeg1DPanelApp(param.Parameterized):
                 color="#1682a5",
                 line_dash="dashed",
                 legend_label="Forward model",
+                name="forward",
             )
             rho_points = fig.scatter(
                 "x",
@@ -1298,6 +1329,8 @@ class Simpeg1DPanelApp(param.Parameterized):
                 hit_dilation=2,
                 marker="circle",
                 color="#1682a5",
+                name="forward",
+                tags=["model_handle"],
             )
             depth_points = fig.scatter(
                 "x",
@@ -1307,6 +1340,8 @@ class Simpeg1DPanelApp(param.Parameterized):
                 hit_dilation=4,
                 marker="diamond",
                 color="#e18320",
+                name="forward",
+                tags=["model_handle"],
             )
             drag_renderers.extend([rho_points, depth_points])
             fig.add_tools(
@@ -1328,6 +1363,7 @@ class Simpeg1DPanelApp(param.Parameterized):
                 color="#9b3d9b",
                 line_dash="dashed",
                 legend_label="Editable inversion copy",
+                name="editable",
             )
             rho_points = fig.scatter(
                 "x",
@@ -1337,6 +1373,8 @@ class Simpeg1DPanelApp(param.Parameterized):
                 hit_dilation=2,
                 marker="square",
                 color="#9b3d9b",
+                name="editable",
+                tags=["model_handle"],
             )
             depth_points = fig.scatter(
                 "x",
@@ -1346,6 +1384,8 @@ class Simpeg1DPanelApp(param.Parameterized):
                 hit_dilation=4,
                 marker="inverted_triangle",
                 color="#9b3d9b",
+                name="editable",
+                tags=["model_handle"],
             )
             drag_renderers.extend([rho_points, depth_points])
             fig.add_tools(
@@ -1368,12 +1408,49 @@ class Simpeg1DPanelApp(param.Parameterized):
         fig.yaxis.axis_label = "Depth (km)"
         return fig
 
+    def _on_model_visibility_changed(self, event) -> None:
+        event.obj.button_type = "success" if event.new else "default"
+        self._apply_model_visibility()
+
+    def _apply_model_visibility(self) -> None:
+        plots = []
+        if self._model_plot.object is not None:
+            plots.append(self._model_plot.object)
+        if self._response_plot.object is not None:
+            plots.extend(self._response_plot.object.children)
+
+        for plot in plots:
+            handles = []
+            for renderer in plot.renderers:
+                if not isinstance(renderer, GlyphRenderer):
+                    continue
+                button = self._model_visibility_buttons.get(renderer.name)
+                if button is None:
+                    continue
+                renderer.visible = button.value
+                if "model_handle" in renderer.glyph.tags:
+                    if button.value:
+                        handles.append(renderer)
+                    else:
+                        renderer.data_source.selected.indices = []
+            for legend in plot.legend:
+                for item in legend.items:
+                    if item.renderers:
+                        button = self._model_visibility_buttons.get(
+                            item.renderers[0].name
+                        )
+                        if button is not None:
+                            item.visible = button.value
+            for tool in plot.select({"type": PointDrawTool}):
+                tool.renderers = handles
+
     def _refresh_plots(self) -> None:
         response_layout = self._build_response_figure()
         model_fig = self._build_model_figure()
 
         self._response_plot.object = response_layout
         self._model_plot.object = model_fig
+        self._apply_model_visibility()
 
     def _on_run_clicked(self, _event=None) -> None:
         if self._run_button.disabled:
@@ -1524,6 +1601,7 @@ class Simpeg1DPanelApp(param.Parameterized):
                 "After inversion, purple squares and triangles edit a separate "
                 "copy of the selected inversion model and its response; selecting "
                 "another iteration resets edits to the copy. "
+                "Use the model buttons to show or hide each curve and its handles. "
                 "Vertical grid colors range from yellow at 0.1 ohm-m to purple "
                 "at 10,000 ohm-m, with colors clamped beyond those values. "
                 "Use pan or zoom to extend the plot, then reselect Point Draw to edit. "
@@ -1563,6 +1641,7 @@ class Simpeg1DPanelApp(param.Parameterized):
                 align="start",
             ),
             self._status,
+            pn.Row(*self._model_visibility_buttons.values()),
             pn.Row(
                 self._model_plot,
                 self._response_plot,

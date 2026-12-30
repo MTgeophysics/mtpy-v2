@@ -190,6 +190,91 @@ def test_parameter_cards_keep_action_buttons_accessible():
 
 
 @pytest.mark.plotting
+def test_model_visibility_buttons_control_both_plots(
+    sample_station_df, patch_fake_simpeg
+):
+    from bokeh.models import GlyphRenderer, PointDrawTool
+
+    app = Simpeg1DPanelApp()
+    view = app.view
+    view.get_root()
+    buttons = app._model_visibility_buttons
+    assert set(buttons) == {"forward", "inversion", "editable"}
+    assert all(
+        button.value and button.button_type == "success" for button in buttons.values()
+    )
+    assert all(
+        button in view.select(panel.widgets.Toggle) for button in buttons.values()
+    )
+
+    buttons["inversion"].value = False
+    app.set_mt_data(_mock_mt_data(sample_station_df))
+    app._mode_widget.value = "xy"
+    app._on_load_station_clicked()
+    app._n_layers_widget.value = 3
+    app._on_run_clicked()
+    sim = app._simpeg
+    manual = app._manual_resistivity.copy()
+    editable = app._inversion_copy_resistivity.copy()
+
+    def assert_visibility(name, visible, counts):
+        figures = [app._model_plot.object, *app._response_plot.object.children]
+        for fig, count in zip(figures, counts):
+            renderers = [
+                renderer
+                for renderer in fig.renderers
+                if isinstance(renderer, GlyphRenderer) and renderer.name == name
+            ]
+            assert len(renderers) == count
+            assert all(renderer.visible == visible for renderer in renderers)
+            for legend in fig.legend:
+                for item in legend.items:
+                    if any(renderer.name == name for renderer in item.renderers):
+                        assert item.visible == visible
+
+    assert_visibility("inversion", False, [1, 1, 1])
+    assert_visibility("forward", True, [3, 1, 1])
+    assert_visibility("editable", True, [3, 1, 1])
+
+    app._manual_rho_source.selected.indices = [0]
+    original_model_plot = app._model_plot.object
+    original_response_plot = app._response_plot.object
+    original_model_plot.x_range.start = 2
+    buttons["forward"].value = False
+    assert buttons["forward"].button_type == "default"
+    assert_visibility("forward", False, [3, 1, 1])
+    assert_visibility("editable", True, [3, 1, 1])
+    drag = original_model_plot.select_one(PointDrawTool)
+    assert {renderer.name for renderer in drag.renderers} == {"editable"}
+    assert not app._manual_rho_source.selected.indices
+    assert app._model_plot.object is original_model_plot
+    assert app._response_plot.object is original_response_plot
+    assert original_model_plot.x_range.start == 2
+
+    buttons["editable"].value = False
+    assert_visibility("editable", False, [3, 1, 1])
+    assert not drag.renderers
+    app._iteration_widget.value = 2
+    assert_visibility("forward", False, [3, 1, 1])
+    assert_visibility("editable", False, [3, 1, 1])
+    assert_visibility("inversion", False, [1, 1, 1])
+
+    buttons["forward"].value = True
+    buttons["inversion"].value = True
+    buttons["editable"].value = True
+    assert all(button.button_type == "success" for button in buttons.values())
+    assert_visibility("forward", True, [3, 1, 1])
+    assert_visibility("inversion", True, [1, 1, 1])
+    assert_visibility("editable", True, [3, 1, 1])
+    assert app._simpeg is sim
+    np.testing.assert_allclose(app._manual_resistivity, manual)
+    assert not np.array_equal(app._inversion_copy_resistivity, editable)
+    np.testing.assert_allclose(
+        app._inversion_copy_resistivity, 1 / np.exp(sim.output_dict[2]["m"][::-1])
+    )
+
+
+@pytest.mark.plotting
 def test_set_mt_data_populates_station_options(sample_station_df, patch_fake_simpeg):
     app = Simpeg1DPanelApp()
     app.set_mt_data(_mock_mt_data(sample_station_df))
