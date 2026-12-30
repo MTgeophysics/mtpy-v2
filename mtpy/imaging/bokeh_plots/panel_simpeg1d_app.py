@@ -8,6 +8,8 @@ After inversion, click an iteration on the fitting plot or use the iteration
 selector to update the response and resistivity model plots.
 An editable copy of the final inversion model can be perturbed independently
 of both the saved inversion and the original forward model.
+Depth-model grid colors use a logarithmic resistivity scale from yellow at
+0.1 ohm-m to purple at 10,000 ohm-m, clamped outside that range.
 The draggable layered model is an independent forward-modeling tool; it does
 not change the inversion's starting model. New forward models have
 logarithmically spaced interfaces between adjustable first and maximum depths
@@ -27,13 +29,16 @@ import param
 from bokeh.layouts import column
 from bokeh.models import (
     ColumnDataSource,
+    CustomJS,
     HoverTool,
+    LogColorMapper,
     PointDrawTool,
     Range1d,
     Span,
     TapTool,
     Whisker,
 )
+from bokeh.palettes import Plasma256
 from bokeh.plotting import figure
 
 from mtpy.modeling.simpeg.recipes.inversion_1d import Simpeg1D
@@ -44,6 +49,61 @@ _MODE_MAP: dict[str, str] = {
     "yx": "tm",
     "det": "det",
 }
+
+
+def _add_resistivity_grid(fig) -> None:
+    palette = tuple(reversed(Plasma256))
+    mapper = LogColorMapper(
+        palette=palette,
+        low=0.1,
+        high=10000,
+        low_color=palette[0],
+        high_color=palette[-1],
+    )
+    ticks = [0.1, 1, 10, 100, 1000, 10000]
+    source = ColumnDataSource(
+        data={
+            "x": ticks,
+            "y0": [fig.y_range.start] * len(ticks),
+            "y1": [fig.y_range.end] * len(ticks),
+        },
+        syncable=False,
+        name="resistivity_grid",
+    )
+    fig.xgrid.grid_line_color = None
+    fig.segment(
+        x0="x",
+        x1="x",
+        y0="y0",
+        y1="y1",
+        source=source,
+        line_color={"field": "x", "transform": mapper},
+        line_alpha=0.8,
+        level="underlay",
+    )
+    update = CustomJS(
+        args={
+            "source": source,
+            "ticker": fig.xaxis[0].ticker,
+            "x_range": fig.x_range,
+            "y_range": fig.y_range,
+        },
+        code="""
+            const low = Math.min(x_range.start, x_range.end);
+            const high = Math.max(x_range.start, x_range.end);
+            const ticks = low > 0 && Number.isFinite(high)
+                ? ticker.get_ticks(low, high, x_range, y_range.min).major
+                : [];
+            source.data = {
+                x: ticks,
+                y0: ticks.map(() => y_range.start),
+                y1: ticks.map(() => y_range.end),
+            };
+        """,
+    )
+    for axis_range in (fig.x_range, fig.y_range):
+        axis_range.js_on_change("start", update)
+        axis_range.js_on_change("end", update)
 
 
 def _layered_forward_response(frequencies, resistivity, interfaces):
@@ -1283,6 +1343,7 @@ class Simpeg1DPanelApp(param.Parameterized):
             drag = PointDrawTool(renderers=drag_renderers, add=False)
             fig.add_tools(drag)
             fig.toolbar.active_drag = drag
+        _add_resistivity_grid(fig)
         fig.legend.location = "bottom_left"
         fig.xaxis.axis_label = "Resistivity (ohm-m)"
         fig.yaxis.axis_label = "Depth (km)"
@@ -1452,6 +1513,8 @@ class Simpeg1DPanelApp(param.Parameterized):
                 "After inversion, purple squares and triangles edit a separate "
                 "copy of the final inversion model and its response; selecting "
                 "another iteration does not change this copy. "
+                "Vertical grid colors range from yellow at 0.1 ohm-m to purple "
+                "at 10,000 ohm-m, with colors clamped beyond those values. "
                 "Use pan or zoom to extend the plot, then reselect Point Draw to edit. "
                 "Use Create / Reset Forward Model to apply layer and depth settings. "
                 "With two layers, the interface starts at the model depth; a "

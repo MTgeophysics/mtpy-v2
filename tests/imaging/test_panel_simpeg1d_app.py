@@ -250,6 +250,38 @@ def test_forward_response_matches_layered_earth_solution():
 
 
 @pytest.mark.plotting
+def test_depth_model_grid_uses_clamped_logarithmic_plasma(
+    sample_station_df, patch_fake_simpeg
+):
+    from bokeh.models import ColumnDataSource, LogColorMapper
+    from bokeh.palettes import Plasma256
+
+    app = Simpeg1DPanelApp()
+    app.set_mt_data(_mock_mt_data(sample_station_df))
+    app._mode_widget.value = "xy"
+    app._on_load_station_clicked()
+    fig = app._model_plot.object
+    source = fig.select_one({"type": ColumnDataSource, "name": "resistivity_grid"})
+    renderer = next(
+        renderer for renderer in fig.renderers if renderer.data_source is source
+    )
+    mapper = renderer.glyph.line_color.transform
+
+    assert fig.xgrid[0].grid_line_color is None
+    assert renderer.level == "underlay"
+    assert isinstance(mapper, LogColorMapper)
+    assert (mapper.low, mapper.high) == (0.1, 10000)
+    assert (mapper.low_color, mapper.high_color) == (Plasma256[-1], Plasma256[0])
+    assert list(mapper.palette) == list(reversed(Plasma256))
+    assert source.data["x"] == [0.1, 1, 10, 100, 1000, 10000]
+    for axis_range in (fig.x_range, fig.y_range):
+        for endpoint in ("start", "end"):
+            callback = axis_range.js_property_callbacks[f"change:{endpoint}"][0]
+            assert callback.args["source"] is source
+            assert callback.args["ticker"] is fig.xaxis[0].ticker
+
+
+@pytest.mark.plotting
 def test_manual_model_updates_response_without_inversion(
     sample_station_df, patch_fake_simpeg
 ):
