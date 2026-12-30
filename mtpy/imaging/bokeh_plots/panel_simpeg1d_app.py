@@ -6,6 +6,8 @@ edits do not modify the station in MTData. Changing the station or mode
 requires loading it before running another inversion.
 After inversion, click an iteration on the fitting plot or use the iteration
 selector to update the response and resistivity model plots.
+An editable copy of the final inversion model can be perturbed independently
+of both the saved inversion and the original forward model.
 The draggable layered model is an independent forward-modeling tool; it does
 not change the inversion's starting model. New forward models have
 logarithmically spaced interfaces between adjustable first and maximum depths
@@ -211,8 +213,23 @@ class Simpeg1DPanelApp(param.Parameterized):
         self._manual_response_source = ColumnDataSource(
             data={"period": [], "res": [], "phase": []}
         )
+        self._inversion_copy_resistivity = None
+        self._inversion_copy_interfaces = None
+        self._inversion_copy_depth = None
+        self._inversion_copy_model_source = ColumnDataSource(data={"x": [], "y": []})
+        self._inversion_copy_rho_source = ColumnDataSource(data={"x": [], "y": []})
+        self._inversion_copy_depth_source = ColumnDataSource(data={"x": [], "y": []})
+        self._inversion_copy_response_source = ColumnDataSource(
+            data={"period": [], "res": [], "phase": []}
+        )
         self._manual_rho_source.on_change("data", self._on_manual_rho_changed)
         self._manual_depth_source.on_change("data", self._on_manual_depth_changed)
+        self._inversion_copy_rho_source.on_change(
+            "data", self._on_inversion_copy_rho_changed
+        )
+        self._inversion_copy_depth_source.on_change(
+            "data", self._on_inversion_copy_depth_changed
+        )
 
         self._station_widget = pn.widgets.Select(
             name="Station",
@@ -625,49 +642,97 @@ class Simpeg1DPanelApp(param.Parameterized):
             self._syncing_model = False
 
     def _sync_manual_sources(self) -> None:
-        rho = self._manual_resistivity
-        depths = self._manual_interfaces
-        bottom = (
-            max(self._manual_model_depth, depths[-1] * 1.3)
-            if depths.size
-            else self._manual_model_depth
+        self._sync_model_sources(
+            self._manual_resistivity,
+            self._manual_interfaces,
+            self._manual_model_depth,
+            self._manual_model_source,
+            self._manual_rho_source,
+            self._manual_depth_source,
         )
+
+    def _sync_model_sources(
+        self, rho, depths, model_depth, model_source, rho_source, depth_source
+    ) -> None:
+        bottom = max(model_depth, depths[-1] * 1.3) if depths.size else model_depth
         tops = np.r_[0.0, depths]
         bottoms = np.r_[depths, bottom]
         self._syncing_model = True
         try:
-            self._manual_model_source.data = {
+            model_source.data = {
                 "x": np.repeat(rho, 2),
                 "y": np.column_stack((tops, bottoms)).ravel() / 1000.0,
             }
-            self._manual_rho_source.data = {
+            rho_source.data = {
                 "x": rho.copy(),
                 "y": (tops + bottoms) / 2000.0,
             }
-            self._manual_depth_source.data = {
+            depth_source.data = {
                 "x": np.sqrt(rho[:-1] * rho[1:]),
                 "y": depths / 1000.0,
             }
         finally:
             self._syncing_model = False
 
-    def _set_manual_model(self, rho, depths, model_depth=None) -> None:
-        rho = np.asarray(rho, dtype=float)
-        depths = np.asarray(depths, dtype=float)
+    def _forward_response_data(self, rho, depths):
         frequencies = self._data_df["frequency"].to_numpy(dtype=float)
         predicted = _layered_forward_response(frequencies, rho, depths)
-        self._manual_resistivity = rho.copy()
-        self._manual_interfaces = depths.copy()
-        if model_depth is not None:
-            self._manual_model_depth = model_depth
-        self._manual_response_source.data = {
+        return {
             "period": 1.0 / frequencies,
             "res": predicted[:, 0],
             "phase": np.where(
                 predicted[:, 1] < 0, predicted[:, 1] + 180, predicted[:, 1]
             ),
         }
+
+    def _set_manual_model(self, rho, depths, model_depth=None) -> None:
+        rho = np.asarray(rho, dtype=float)
+        depths = np.asarray(depths, dtype=float)
+        response = self._forward_response_data(rho, depths)
+        self._manual_resistivity = rho.copy()
+        self._manual_interfaces = depths.copy()
+        if model_depth is not None:
+            self._manual_model_depth = model_depth
+        self._manual_response_source.data = response
         self._sync_manual_sources()
+
+    def _sync_inversion_copy_sources(self) -> None:
+        self._sync_model_sources(
+            self._inversion_copy_resistivity,
+            self._inversion_copy_interfaces,
+            self._inversion_copy_depth,
+            self._inversion_copy_model_source,
+            self._inversion_copy_rho_source,
+            self._inversion_copy_depth_source,
+        )
+
+    def _set_inversion_copy(self, rho, depths, model_depth=None) -> None:
+        rho = np.asarray(rho, dtype=float)
+        depths = np.asarray(depths, dtype=float)
+        response = self._forward_response_data(rho, depths)
+        self._inversion_copy_resistivity = rho.copy()
+        self._inversion_copy_interfaces = depths.copy()
+        if model_depth is not None:
+            self._inversion_copy_depth = model_depth
+        self._inversion_copy_response_source.data = response
+        self._sync_inversion_copy_sources()
+
+    def _clear_inversion_copy(self) -> None:
+        self._inversion_copy_resistivity = None
+        self._inversion_copy_interfaces = None
+        self._inversion_copy_depth = None
+        self._syncing_model = True
+        try:
+            self._inversion_copy_model_source.data = {"x": [], "y": []}
+            self._inversion_copy_rho_source.data = {"x": [], "y": []}
+            self._inversion_copy_depth_source.data = {"x": [], "y": []}
+            self._inversion_copy_response_source.data = {
+                "period": [],
+                "res": [],
+                "phase": [],
+            }
+        finally:
+            self._syncing_model = False
 
     def _reset_manual_model(self) -> None:
         n_layers = int(self._manual_layers_widget.value)
@@ -752,8 +817,39 @@ class Simpeg1DPanelApp(param.Parameterized):
         self._status.object = "✅ Forward response updated."
         self._status.styles = {"color": "#1a6600"}
 
+    def _on_inversion_copy_rho_changed(self, _attr, _old, data) -> None:
+        if not self._syncing_model and self._inversion_copy_resistivity is not None:
+            self._apply_inversion_copy_edit(data["x"], self._inversion_copy_interfaces)
+
+    def _on_inversion_copy_depth_changed(self, _attr, _old, data) -> None:
+        if not self._syncing_model and self._inversion_copy_interfaces is not None:
+            self._apply_inversion_copy_edit(
+                self._inversion_copy_resistivity, np.asarray(data["y"]) * 1000.0
+            )
+
+    def _apply_inversion_copy_edit(self, rho, depths) -> None:
+        if (
+            self._station_widget.value != self._loaded_station
+            or self._mode_widget.value != self._adapter.mode
+        ):
+            self._sync_inversion_copy_sources()
+            self._on_station_or_mode_changed()
+            return
+        try:
+            self._set_inversion_copy(rho, depths)
+        except Exception as exc:
+            self._sync_inversion_copy_sources()
+            self._status.object = (
+                f"❌ Editable inversion model error: `{type(exc).__name__}: {exc}`"
+            )
+            self._status.styles = {"color": "#b00020"}
+            return
+        self._status.object = "✅ Editable inversion response updated."
+        self._status.styles = {"color": "#1a6600"}
+
     def _invalidate_results(self) -> None:
         self._simpeg = None
+        self._clear_inversion_copy()
         self._output.object = ""
         self._fitting_plot.object = None
         self._fitting_notice.object = ""
@@ -1027,6 +1123,26 @@ class Simpeg1DPanelApp(param.Parameterized):
                 legend_label="Forward model",
             )
 
+        if self._inversion_copy_resistivity is not None:
+            res_fig.line(
+                "period",
+                "res",
+                source=self._inversion_copy_response_source,
+                color="#9b3d9b",
+                line_width=2,
+                line_dash="dashed",
+                legend_label="Editable inversion copy",
+            )
+            phase_fig.line(
+                "period",
+                "phase",
+                source=self._inversion_copy_response_source,
+                color="#9b3d9b",
+                line_width=2,
+                line_dash="dashed",
+                legend_label="Editable inversion copy",
+            )
+
         if self._simpeg is not None and self._simpeg.output_dict:
             iteration = self._iteration_widget.value
             dpred = self._simpeg.output_dict[iteration]["dpred"].reshape((-1, 2))
@@ -1056,6 +1172,10 @@ class Simpeg1DPanelApp(param.Parameterized):
             max_depth = max(max_depth, float(np.max(z)))
         if self._manual_resistivity is not None:
             max_depth = max(max_depth, float(self._manual_model_source.data["y"][-1]))
+        if self._inversion_copy_resistivity is not None:
+            max_depth = max(
+                max_depth, float(self._inversion_copy_model_source.data["y"][-1])
+            )
         fig = figure(
             title=(
                 f"Resistivity model (iteration {self._iteration_widget.value})"
@@ -1080,6 +1200,7 @@ class Simpeg1DPanelApp(param.Parameterized):
                 color="#111111",
                 legend_label="Inversion",
             )
+        drag_renderers = []
         if self._manual_resistivity is not None:
             fig.line(
                 "x",
@@ -1108,9 +1229,8 @@ class Simpeg1DPanelApp(param.Parameterized):
                 marker="diamond",
                 color="#e18320",
             )
-            drag = PointDrawTool(renderers=[rho_points, depth_points], add=False)
+            drag_renderers.extend([rho_points, depth_points])
             fig.add_tools(
-                drag,
                 HoverTool(
                     renderers=[rho_points],
                     tooltips=[("Layer resistivity (ohm-m)", "@x{0.00}")],
@@ -1120,6 +1240,48 @@ class Simpeg1DPanelApp(param.Parameterized):
                     tooltips=[("Interface depth (km)", "@y{0.000}")],
                 ),
             )
+        if self._inversion_copy_resistivity is not None:
+            fig.line(
+                "x",
+                "y",
+                source=self._inversion_copy_model_source,
+                line_width=2,
+                color="#9b3d9b",
+                line_dash="dashed",
+                legend_label="Editable inversion copy",
+            )
+            rho_points = fig.scatter(
+                "x",
+                "y",
+                source=self._inversion_copy_rho_source,
+                size=10,
+                hit_dilation=2,
+                marker="square",
+                color="#9b3d9b",
+            )
+            depth_points = fig.scatter(
+                "x",
+                "y",
+                source=self._inversion_copy_depth_source,
+                size=11,
+                hit_dilation=4,
+                marker="inverted_triangle",
+                color="#9b3d9b",
+            )
+            drag_renderers.extend([rho_points, depth_points])
+            fig.add_tools(
+                HoverTool(
+                    renderers=[rho_points],
+                    tooltips=[("Editable inversion resistivity (ohm-m)", "@x{0.00}")],
+                ),
+                HoverTool(
+                    renderers=[depth_points],
+                    tooltips=[("Editable inversion interface (km)", "@y{0.000}")],
+                ),
+            )
+        if drag_renderers:
+            drag = PointDrawTool(renderers=drag_renderers, add=False)
+            fig.add_tools(drag)
             fig.toolbar.active_drag = drag
         fig.legend.location = "bottom_left"
         fig.xaxis.axis_label = "Resistivity (ohm-m)"
@@ -1134,6 +1296,9 @@ class Simpeg1DPanelApp(param.Parameterized):
         self._model_plot.object = model_fig
 
     def _on_run_clicked(self, _event=None) -> None:
+        if self._run_button.disabled:
+            return
+
         if self._adapter is None or self._station_df_full is None:
             self._status.object = "⚠️ Load station data before running inversion."
             self._status.styles = {"color": "#7a5200"}
@@ -1159,9 +1324,19 @@ class Simpeg1DPanelApp(param.Parameterized):
             self._status.styles = {"color": "#7a5200"}
             return
 
+        self._run_button.button_type = "danger"
+        self._run_button.name = "Running Inversion..."
+        self._run_button.disabled = True
+        self._status.object = "⏳ Running Simpeg1D inversion..."
+        self._status.styles = {"color": "#555"}
+        doc = pn.state.curdoc
+        if doc is None:
+            self._run_inversion()
+        else:
+            doc.add_next_tick_callback(self._run_inversion)
+
+    def _run_inversion(self) -> None:
         try:
-            self._status.object = "⏳ Running Simpeg1D inversion..."
-            self._status.styles = {"color": "#555"}
             self._invalidate_results()
             self._refresh_plots()
 
@@ -1211,6 +1386,20 @@ class Simpeg1DPanelApp(param.Parameterized):
             finally:
                 self._syncing_iteration = False
             self._fitting_plot.object = fitting_figure
+            copy_error = None
+            try:
+                model_m = sim.output_dict[iterations[-1]]["m"]
+                depths = np.asarray(sim._plot_z, dtype=float) * 1000.0
+                if len(model_m) != len(depths):
+                    raise ValueError(
+                        "Model and depth arrays must have the same length."
+                    )
+                self._set_inversion_copy(
+                    1.0 / np.exp(model_m[::-1]), depths[1:], depths[-1]
+                )
+            except Exception as exc:
+                self._clear_inversion_copy()
+                copy_error = f"{type(exc).__name__}: {exc}"
             self._refresh_plots()
 
             final_iter = sorted(sim.output_dict.keys())[-1]
@@ -1228,8 +1417,15 @@ class Simpeg1DPanelApp(param.Parameterized):
                 f"beta: `{beta:.4g}`"
             )
 
-            self._status.object = "✅ Inversion complete."
-            self._status.styles = {"color": "#1a6600"}
+            if copy_error:
+                self._status.object = (
+                    "⚠️ Inversion complete, but the editable copy could not be "
+                    f"created: `{copy_error}`"
+                )
+                self._status.styles = {"color": "#7a5200"}
+            else:
+                self._status.object = "✅ Inversion complete."
+                self._status.styles = {"color": "#1a6600"}
         except Exception as exc:
             self._invalidate_results()
             self._refresh_plots()
@@ -1238,6 +1434,10 @@ class Simpeg1DPanelApp(param.Parameterized):
                 f"\n{traceback.format_exc()}"
             )
             self._status.styles = {"color": "#b00020"}
+        finally:
+            self._run_button.button_type = "success"
+            self._run_button.name = "Run Inversion"
+            self._run_button.disabled = False
 
     @property
     def view(self):
@@ -1249,6 +1449,9 @@ class Simpeg1DPanelApp(param.Parameterized):
                 "excluded from the inversion; edits do not change the station data. "
                 "Drag blue circles horizontally to change layer resistivities and "
                 "orange diamonds vertically to change interface depths. "
+                "After inversion, purple squares and triangles edit a separate "
+                "copy of the final inversion model and its response; selecting "
+                "another iteration does not change this copy. "
                 "Use pan or zoom to extend the plot, then reselect Point Draw to edit. "
                 "Use Create / Reset Forward Model to apply layer and depth settings. "
                 "With two layers, the interface starts at the model depth; a "
@@ -1323,10 +1526,18 @@ class Simpeg1DPanelApp(param.Parameterized):
                 title="1D Inversion Parameters",
                 collapsed=True,
             ),
-            self._run_button,
-            self._output,
-            self._iteration_widget,
-            self._fitting_notice,
-            self._fitting_plot,
+            pn.Row(
+                pn.Column(
+                    self._run_button,
+                    self._output,
+                    self._iteration_widget,
+                    self._fitting_notice,
+                    align="start",
+                    width=150,
+                ),
+                self._fitting_plot,
+                align="end",
+                sizing_mode=self.sizing_mode,
+            ),
             sizing_mode=self.sizing_mode,
         )

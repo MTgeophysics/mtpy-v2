@@ -376,6 +376,168 @@ def test_forward_model_depth_controls(sample_station_df, patch_fake_simpeg):
 
 
 @pytest.mark.plotting
+def test_inversion_copy_is_independently_editable(sample_station_df, patch_fake_simpeg):
+    from bokeh.models import PointDrawTool
+
+    app = Simpeg1DPanelApp()
+    app.view.get_root()
+    app.set_mt_data(_mock_mt_data(sample_station_df))
+    app._mode_widget.value = "xy"
+    app._on_load_station_clicked()
+    app._n_layers_widget.value = 3
+    forward_rho = app._manual_resistivity.copy()
+    forward_depths = app._manual_interfaces.copy()
+    forward_response = app._manual_response_source.data["res"].copy()
+    app._on_run_clicked()
+
+    sim = app._simpeg
+    original_model = sim.output_dict[11]["m"].copy()
+    np.testing.assert_allclose(
+        app._inversion_copy_resistivity, 1.0 / np.exp(original_model[::-1])
+    )
+    np.testing.assert_allclose(app._inversion_copy_interfaces, sim._plot_z[1:] * 1000)
+    drag = app._model_plot.object.select_one(PointDrawTool)
+    assert {renderer.data_source for renderer in drag.renderers} == {
+        app._manual_rho_source,
+        app._manual_depth_source,
+        app._inversion_copy_rho_source,
+        app._inversion_copy_depth_source,
+    }
+    for fig in app._response_plot.object.children:
+        assert any(
+            renderer.data_source is app._inversion_copy_response_source
+            for renderer in fig.renderers
+        )
+
+    copy_response = np.array(app._inversion_copy_response_source.data["res"])
+    rho_data = dict(app._inversion_copy_rho_source.data)
+    rho_data["x"] = rho_data["x"].copy()
+    rho_data["x"][0] *= 2
+    app._inversion_copy_rho_source.data = rho_data
+    assert not np.allclose(
+        app._inversion_copy_response_source.data["res"], copy_response
+    )
+
+    depth_data = dict(app._inversion_copy_depth_source.data)
+    depth_data["y"] = np.array([0.05, 0.2, 0.3])
+    app._inversion_copy_depth_source.data = depth_data
+    np.testing.assert_allclose(app._inversion_copy_interfaces, [50.0, 200.0, 300.0])
+    expected = _layered_forward_response(
+        sample_station_df["frequency"],
+        app._inversion_copy_resistivity,
+        app._inversion_copy_interfaces,
+    )
+    np.testing.assert_allclose(
+        app._inversion_copy_response_source.data["res"], expected[:, 0]
+    )
+    np.testing.assert_allclose(
+        app._inversion_copy_response_source.data["phase"], expected[:, 1] + 180
+    )
+    np.testing.assert_allclose(sim.output_dict[11]["m"], original_model)
+    np.testing.assert_allclose(app._manual_resistivity, forward_rho)
+    np.testing.assert_allclose(app._manual_interfaces, forward_depths)
+    np.testing.assert_allclose(
+        app._manual_response_source.data["res"], forward_response
+    )
+
+    app._iteration_widget.value = 2
+    np.testing.assert_allclose(app._inversion_copy_interfaces, [50.0, 200.0, 300.0])
+    invalid = dict(app._inversion_copy_depth_source.data)
+    invalid["y"] = [0.2, 0.1, 0.3]
+    app._inversion_copy_depth_source.data = invalid
+    assert "strictly increasing" in app._status.object
+    np.testing.assert_allclose(
+        app._inversion_copy_depth_source.data["y"], [0.05, 0.2, 0.3]
+    )
+
+    app._source.selected.indices = [0]
+    app._on_mask_selected_clicked()
+    assert app._inversion_copy_resistivity is None
+    assert not len(app._inversion_copy_response_source.data["res"])
+    np.testing.assert_allclose(app._manual_resistivity, forward_rho)
+
+
+@pytest.mark.plotting
+def test_inversion_copy_matches_simpeg_forward_response(monkeypatch):
+    import mtpy_data
+    from simpeg import maps
+    from simpeg.electromagnetics import natural_source as nsem
+
+    from mtpy.core.mt_data import MTData
+    from mtpy.modeling.simpeg.recipes.inversion_1d import Simpeg1D
+
+    def run_stub(sim, **kwargs):
+        receivers = [
+            nsem.receivers.Impedance([[]], component="rho", orientation="yx"),
+            nsem.receivers.Impedance([[]], component="phase", orientation="yx"),
+        ]
+        survey = nsem.survey.Survey(
+            [nsem.sources.Planewave(receivers, freq) for freq in sim.frequencies]
+        )
+        model = np.log(1.0 / np.array([10.0, 30.0, 100.0, 300.0]))
+        simulation = nsem.simulation_1d.Simulation1DRecursive(
+            survey=survey,
+            sigmaMap=maps.ExpMap(nP=len(model)),
+            thicknesses=sim.thicknesses,
+        )
+        sim.output_dict = {
+            1: {
+                "m": model,
+                "dpred": simulation.dpred(model),
+                "phi_d": 1.0,
+                "phi_m": 1.0,
+                "beta": 1.0,
+            }
+        }
+
+    monkeypatch.setattr(Simpeg1D, "run_fixed_layer_inversion", run_stub)
+    data = MTData()
+    data.add_stations([str(mtpy_data.GRID / "gv100.edi")])
+    app = Simpeg1DPanelApp()
+    app.set_mt_data(data)
+    app._mode_widget.value = "xy"
+    app._on_load_station_clicked()
+    assert "Loaded station" in app._status.object, app._status.object
+    app._n_layers_widget.value = 3
+    app._dz_widget.value = 50.0
+    app._z_factor_widget.value = 2.0
+    app._on_run_clicked()
+
+    assert "Inversion complete" in app._status.object, app._status.object
+    predicted = app._simpeg.output_dict[1]["dpred"].reshape(-1, 2)
+    np.testing.assert_allclose(app._inversion_copy_interfaces, [50.0, 150.0, 350.0])
+    np.testing.assert_allclose(
+        app._inversion_copy_response_source.data["res"], predicted[:, 0]
+    )
+    np.testing.assert_allclose(
+        app._inversion_copy_response_source.data["phase"],
+        app._simpeg._phase_for_plotting(predicted[:, 1]),
+    )
+
+
+@pytest.mark.plotting
+def test_inversion_results_survive_editable_copy_error(
+    sample_station_df, patch_fake_simpeg, monkeypatch
+):
+    app = Simpeg1DPanelApp()
+    app.set_mt_data(_mock_mt_data(sample_station_df))
+    app._mode_widget.value = "xy"
+    app._on_load_station_clicked()
+
+    def fail_copy(*args, **kwargs):
+        raise ValueError("invalid copied model")
+
+    monkeypatch.setattr(app, "_set_inversion_copy", fail_copy)
+    app._on_run_clicked()
+
+    assert app._simpeg is not None
+    assert "Inversion complete" in app._output.object
+    assert "editable copy could not be created" in app._status.object
+    assert "invalid copied model" in app._status.object
+    assert app._inversion_copy_resistivity is None
+
+
+@pytest.mark.plotting
 def test_manual_edits_keep_inversion_results(sample_station_df, patch_fake_simpeg):
     app = Simpeg1DPanelApp()
     app.set_mt_data(_mock_mt_data(sample_station_df))
@@ -573,6 +735,49 @@ def test_real_mode_edits_are_inversion_only(mode, monkeypatch):
     assert app._fitting_plot.object is not None
     assert app._iteration_widget.value == 1
     xr.testing.assert_identical(data.get_station(path).copy(deep=True), original)
+
+
+@pytest.mark.plotting
+@pytest.mark.parametrize("fails", [False, True])
+def test_run_button_shows_running_until_inversion_finishes(
+    sample_station_df, patch_fake_simpeg, monkeypatch, fails
+):
+    from mtpy.imaging.bokeh_plots.panel_simpeg1d_app import Simpeg1D
+
+    app = Simpeg1DPanelApp()
+    app.set_mt_data(_mock_mt_data(sample_station_df))
+    app._mode_widget.value = "xy"
+    app._on_load_station_clicked()
+    doc = SimpleNamespace(add_next_tick_callback=MagicMock())
+    monkeypatch.setattr(type(panel.state), "curdoc", property(lambda self: doc))
+    original_run = Simpeg1D.run_fixed_layer_inversion
+
+    def run_stub(sim, **kwargs):
+        assert app._run_button.button_type == "danger"
+        assert app._run_button.disabled
+        assert app._run_button.name == "Running Inversion..."
+        if fails:
+            raise RuntimeError("inversion failed")
+        original_run(sim, **kwargs)
+
+    monkeypatch.setattr(Simpeg1D, "run_fixed_layer_inversion", run_stub)
+    app._on_run_clicked()
+
+    assert app._run_button.button_type == "danger"
+    assert app._run_button.disabled
+    assert app._run_button.name == "Running Inversion..."
+    assert "Running" in app._status.object
+    assert app._simpeg is None
+    doc.add_next_tick_callback.assert_called_once()
+    app._on_run_clicked()
+    doc.add_next_tick_callback.assert_called_once()
+
+    callback = doc.add_next_tick_callback.call_args.args[0]
+    callback()
+    assert app._run_button.button_type == "success"
+    assert not app._run_button.disabled
+    assert app._run_button.name == "Run Inversion"
+    assert ("inversion failed" if fails else "Inversion complete") in app._status.object
 
 
 @pytest.mark.plotting
