@@ -133,6 +133,63 @@ def patch_fake_simpeg(monkeypatch):
 
 
 @pytest.mark.plotting
+def test_parameter_cards_keep_action_buttons_accessible():
+    app = Simpeg1DPanelApp()
+    view = app.view
+    cards = {card.title: card for card in view.select(panel.Card)}
+
+    forward = cards["Error Floors and Forward Model Parameters"]
+    inversion = cards["1D Inversion Parameters"]
+    assert forward.collapsed and inversion.collapsed
+
+    forward_widgets = forward.select(panel.widgets.Widget)
+    for widget in (
+        app._res_model_error_widget,
+        app._phase_model_error_widget,
+        app._selected_res_error_widget,
+        app._selected_phase_error_widget,
+        app._manual_layers_widget,
+        app._manual_thickness_widget,
+        app._manual_max_depth_widget,
+        app._manual_rho_widget,
+        app._reset_model_button,
+    ):
+        assert any(item is widget for item in forward_widgets)
+
+    inversion_widgets = inversion.select(panel.widgets.Widget)
+    for widget in (
+        app._n_layers_widget,
+        app._dz_widget,
+        app._z_factor_widget,
+        app._rho_initial_widget,
+        app._rho_reference_widget,
+        app._max_iter_widget,
+        app._max_iter_cg_widget,
+        app._alpha_s_widget,
+        app._alpha_z_widget,
+        app._beta0_ratio_widget,
+        app._cooling_factor_widget,
+        app._cooling_rate_widget,
+        app._chi_factor_widget,
+        app._use_irls_widget,
+        app._p_s_widget,
+        app._p_z_widget,
+    ):
+        assert any(item is widget for item in inversion_widgets)
+
+    all_widgets = view.select(panel.widgets.Widget)
+    for button in (
+        app._apply_error_button,
+        app._mask_selected_button,
+        app._unmask_selected_button,
+        app._run_button,
+    ):
+        assert any(item is button for item in all_widgets)
+        assert not any(item is button for item in forward_widgets + inversion_widgets)
+    view.get_root()
+
+
+@pytest.mark.plotting
 def test_set_mt_data_populates_station_options(sample_station_df, patch_fake_simpeg):
     app = Simpeg1DPanelApp()
     app.set_mt_data(_mock_mt_data(sample_station_df))

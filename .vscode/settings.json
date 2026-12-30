@@ -1,4 +1,5 @@
 {
+    "python.defaultInterpreterPath": "C:\\Users\\peaco\\miniconda3\\envs\\py313\\python.exe",
     "python-envs.pythonProjects": [
         {
             "path": ".",
