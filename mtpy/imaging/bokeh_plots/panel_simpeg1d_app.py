@@ -5,9 +5,9 @@ points on either plot to mask or unmask them, or to apply error floors; these
 edits do not modify the station in MTData. Changing the station or mode
 requires loading it before running another inversion.
 After inversion, click an iteration on the fitting plot or use the iteration
-selector to update the response and resistivity model plots.
-An editable copy of the final inversion model can be perturbed independently
-of both the saved inversion and the original forward model.
+selector to update the response, resistivity model plots, and editable copy.
+The editable copy can be perturbed independently of the saved inversion and
+original forward model; selecting another iteration resets the copy.
 Depth-model grid colors use a logarithmic resistivity scale from yellow at
 0.1 ohm-m to purple at 10,000 ohm-m, clamped outside that range.
 The draggable layered model is an independent forward-modeling tool; it does
@@ -777,6 +777,13 @@ class Simpeg1DPanelApp(param.Parameterized):
         self._inversion_copy_response_source.data = response
         self._sync_inversion_copy_sources()
 
+    def _copy_inversion_iteration(self, iteration) -> None:
+        model_m = self._simpeg.output_dict[iteration]["m"]
+        depths = np.asarray(self._simpeg._plot_z, dtype=float) * 1000.0
+        if len(model_m) != len(depths):
+            raise ValueError("Model and depth arrays must have the same length.")
+        self._set_inversion_copy(1.0 / np.exp(model_m[::-1]), depths[1:], depths[-1])
+
     def _clear_inversion_copy(self) -> None:
         self._inversion_copy_resistivity = None
         self._inversion_copy_interfaces = None
@@ -956,6 +963,18 @@ class Simpeg1DPanelApp(param.Parameterized):
         finally:
             self._syncing_iteration = False
         selected_points = list(self._source.selected.indices)
+        try:
+            self._copy_inversion_iteration(event.new)
+        except Exception as exc:
+            self._clear_inversion_copy()
+            self._status.object = (
+                f"⚠️ Editable copy of iteration `{event.new}` could not be created: "
+                f"`{type(exc).__name__}: {exc}`"
+            )
+            self._status.styles = {"color": "#7a5200"}
+        else:
+            self._status.object = f"✅ Editable copy updated to iteration `{event.new}`."
+            self._status.styles = {"color": "#1a6600"}
         self._refresh_plots()
         self._source.selected.indices = selected_points
 
@@ -1449,15 +1468,7 @@ class Simpeg1DPanelApp(param.Parameterized):
             self._fitting_plot.object = fitting_figure
             copy_error = None
             try:
-                model_m = sim.output_dict[iterations[-1]]["m"]
-                depths = np.asarray(sim._plot_z, dtype=float) * 1000.0
-                if len(model_m) != len(depths):
-                    raise ValueError(
-                        "Model and depth arrays must have the same length."
-                    )
-                self._set_inversion_copy(
-                    1.0 / np.exp(model_m[::-1]), depths[1:], depths[-1]
-                )
+                self._copy_inversion_iteration(iterations[-1])
             except Exception as exc:
                 self._clear_inversion_copy()
                 copy_error = f"{type(exc).__name__}: {exc}"
@@ -1511,8 +1522,8 @@ class Simpeg1DPanelApp(param.Parameterized):
                 "Drag blue circles horizontally to change layer resistivities and "
                 "orange diamonds vertically to change interface depths. "
                 "After inversion, purple squares and triangles edit a separate "
-                "copy of the final inversion model and its response; selecting "
-                "another iteration does not change this copy. "
+                "copy of the selected inversion model and its response; selecting "
+                "another iteration resets edits to the copy. "
                 "Vertical grid colors range from yellow at 0.1 ohm-m to purple "
                 "at 10,000 ohm-m, with colors clamped beyond those values. "
                 "Use pan or zoom to extend the plot, then reselect Point Draw to edit. "

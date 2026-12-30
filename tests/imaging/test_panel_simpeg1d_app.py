@@ -472,8 +472,6 @@ def test_inversion_copy_is_independently_editable(sample_station_df, patch_fake_
         app._manual_response_source.data["res"], forward_response
     )
 
-    app._iteration_widget.value = 2
-    np.testing.assert_allclose(app._inversion_copy_interfaces, [50.0, 200.0, 300.0])
     invalid = dict(app._inversion_copy_depth_source.data)
     invalid["y"] = [0.2, 0.1, 0.3]
     app._inversion_copy_depth_source.data = invalid
@@ -487,6 +485,92 @@ def test_inversion_copy_is_independently_editable(sample_station_df, patch_fake_
     assert app._inversion_copy_resistivity is None
     assert not len(app._inversion_copy_response_source.data["res"])
     np.testing.assert_allclose(app._manual_resistivity, forward_rho)
+
+
+@pytest.mark.plotting
+@pytest.mark.parametrize("select_on_plot", [True, False])
+def test_iteration_selection_reloads_editable_copy(
+    sample_station_df, patch_fake_simpeg, select_on_plot
+):
+    app = Simpeg1DPanelApp()
+    app.set_mt_data(_mock_mt_data(sample_station_df))
+    app._mode_widget.value = "xy"
+    app._on_load_station_clicked()
+    app._n_layers_widget.value = 3
+    app._on_run_clicked()
+    sim = app._simpeg
+    saved_models = {key: result["m"].copy() for key, result in sim.output_dict.items()}
+    forward_rho = app._manual_resistivity.copy()
+
+    rho_data = dict(app._inversion_copy_rho_source.data)
+    rho_data["x"] = rho_data["x"].copy() * 2
+    app._inversion_copy_rho_source.data = rho_data
+    depth_data = dict(app._inversion_copy_depth_source.data)
+    depth_data["y"] = [0.05, 0.2, 0.3]
+    app._inversion_copy_depth_source.data = depth_data
+    app._source.selected.indices = [1]
+
+    if select_on_plot:
+        app._fitting_source.selected.indices = [0]
+    else:
+        app._iteration_widget.value = 2
+
+    assert app._iteration_widget.value == 2
+    assert app._fitting_source.selected.indices == [0]
+    assert app._source.selected.indices == [1]
+    rho = 1.0 / np.exp(saved_models[2][::-1])
+    depths = sim._plot_z[1:] * 1000
+    np.testing.assert_allclose(app._inversion_copy_resistivity, rho)
+    np.testing.assert_allclose(app._inversion_copy_interfaces, depths)
+    expected = _layered_forward_response(sample_station_df["frequency"], rho, depths)
+    np.testing.assert_allclose(
+        app._inversion_copy_response_source.data["res"], expected[:, 0]
+    )
+    np.testing.assert_allclose(
+        app._inversion_copy_response_source.data["phase"], expected[:, 1] + 180
+    )
+    np.testing.assert_allclose(app._manual_resistivity, forward_rho)
+    for iteration, model in saved_models.items():
+        np.testing.assert_allclose(sim.output_dict[iteration]["m"], model)
+
+    if select_on_plot:
+        app._iteration_widget.value = 7
+    else:
+        app._fitting_source.selected.indices = [1]
+    np.testing.assert_allclose(
+        app._inversion_copy_resistivity, 1.0 / np.exp(saved_models[7][::-1])
+    )
+
+
+@pytest.mark.plotting
+def test_iteration_copy_error_preserves_inversion_and_can_recover(
+    sample_station_df, patch_fake_simpeg, monkeypatch
+):
+    app = Simpeg1DPanelApp()
+    app.set_mt_data(_mock_mt_data(sample_station_df))
+    app._mode_widget.value = "xy"
+    app._on_load_station_clicked()
+    app._on_run_clicked()
+    sim = app._simpeg
+    original = app._set_inversion_copy
+
+    def fail_copy(*args, **kwargs):
+        raise ValueError("invalid copied model")
+
+    monkeypatch.setattr(app, "_set_inversion_copy", fail_copy)
+    app._iteration_widget.value = 2
+    assert app._simpeg is sim
+    assert app._inversion_copy_resistivity is None
+    assert "invalid copied model" in app._status.object
+    assert app._model_plot.object.title.text.endswith("iteration 2)")
+
+    monkeypatch.setattr(app, "_set_inversion_copy", original)
+    app._iteration_widget.value = 7
+    np.testing.assert_allclose(
+        app._inversion_copy_resistivity,
+        1.0 / np.exp(sim.output_dict[7]["m"][::-1]),
+    )
+    assert "invalid copied model" not in app._status.object
 
 
 @pytest.mark.plotting
