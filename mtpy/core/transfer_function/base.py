@@ -23,6 +23,7 @@ import scipy.interpolate
 import xarray as xr
 from loguru import logger
 
+from mtpy.core.coordinate_reference_frame import parse_coordinate_reference_frame
 from mtpy.utils.calculator import rotate_matrix_with_errors, rotate_vector_with_errors
 
 
@@ -659,17 +660,6 @@ class TFBase:
                 self.logger.error(msg)
                 raise ValueError(msg)
 
-        def get_clockwise(coordinate_reference_frame: str) -> bool:
-            if coordinate_reference_frame.lower() in ["ned", "+"]:
-                return True
-            elif coordinate_reference_frame.lower() in ["enu", "-"]:
-                return False
-            else:
-                raise ValueError(
-                    f"coordinate_reference_frame {coordinate_reference_frame} "
-                    "not understood."
-                )
-
         if isinstance(alpha, (float, int, str)):
             degree_angle = np.repeat(validate_angle(self, alpha), self.n_periods)
 
@@ -696,7 +686,9 @@ class TFBase:
         )
 
         rotate_func = get_rotate_function(self._expected_shape)
-        clockwise = get_clockwise(coordinate_reference_frame)
+        clockwise = (
+            parse_coordinate_reference_frame(coordinate_reference_frame) == "NED"
+        )
 
         for index, angle in enumerate(degree_angle):
             if self._has_tf():

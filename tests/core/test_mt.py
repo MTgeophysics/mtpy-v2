@@ -24,6 +24,7 @@ from mtpy import MT
 from mtpy.core.mt_dataframe import MTDataFrame
 from mtpy.core.transfer_function import MT_TO_OHM_FACTOR
 
+
 # =============================================================================
 # Basic MT Object Tests
 # =============================================================================
@@ -43,6 +44,10 @@ class TestMTBasic:
             ("enu", "ENU"),
             ("+", "NED"),
             ("ned", "NED"),
+            ("ENU", "ENU"),
+            ("NED", "NED"),
+            ("exp(-iwt)", "ENU"),
+            ("exp(+iwt)", "NED"),
             (None, "NED"),
         ],
     )

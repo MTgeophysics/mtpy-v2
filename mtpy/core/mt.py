@@ -17,7 +17,8 @@ from typing import Any
 import numpy as np
 from mt_metadata.transfer_functions.core import TF
 
-from mtpy.core import COORDINATE_REFERENCE_FRAME_OPTIONS, Tipper, Z
+from mtpy.core import Tipper, Z
+from mtpy.core.coordinate_reference_frame import parse_coordinate_reference_frame
 from mtpy.core.mt_dataframe import MTDataFrame
 from mtpy.core.mt_location import MTLocation
 from mtpy.core.transfer_function import IMPEDANCE_UNITS
@@ -118,8 +119,6 @@ class MT(TF, MTLocation):
 
         self.save_dir = Path.cwd()
 
-        self._coordinate_reference_frame_options = COORDINATE_REFERENCE_FRAME_OPTIONS
-
         self.coordinate_reference_frame = (
             self.station_metadata.transfer_function.sign_convention
         )
@@ -213,9 +212,9 @@ class MT(TF, MTLocation):
 
         """
 
-        return self._coordinate_reference_frame_options[
+        return parse_coordinate_reference_frame(
             self.station_metadata.transfer_function.sign_convention
-        ].upper()
+        )
 
     @coordinate_reference_frame.setter
     def coordinate_reference_frame(self, value: str | None) -> None:
@@ -244,17 +243,9 @@ class MT(TF, MTLocation):
 
         """
 
-        if value is None:
-            value = "+"
-        if value.lower() not in self._coordinate_reference_frame_options:
-            raise ValueError(
-                f"{value} is not understood as a reference frame. "
-                f"Options are {self._coordinate_reference_frame_options}"
-            )
-        if value in ["ned"] or "+" in value:
-            value = "+"
-        elif value in ["enu"] or "-" in value:
-            value = "-"
+        sign = "+"
+        if parse_coordinate_reference_frame(value) == "ENU":
+            sign = "-"
             self.logger.warning(
                 "MTpy-v2 is assumes a NED coordinate system where x=North, "
                 "y=East, z=+down. By changing to ENU there maybe some "
@@ -262,7 +253,7 @@ class MT(TF, MTLocation):
                 "impedance tensor."
             )
 
-        self.station_metadata.transfer_function.sign_convention = value
+        self.station_metadata.transfer_function.sign_convention = sign
 
     @property
     def impedance_units(self) -> str:
@@ -1480,9 +1471,10 @@ class MT(TF, MTLocation):
         )
 
         if inplace:
-            self._transfer_function["transfer_function"] = (
-                self._transfer_function.transfer_function.real * (noise_real)
-                + (1j * self._transfer_function.transfer_function.imag * noise_imag)
+            self._transfer_function[
+                "transfer_function"
+            ] = self._transfer_function.transfer_function.real * (noise_real) + (
+                1j * self._transfer_function.transfer_function.imag * noise_imag
             )
 
             self._transfer_function["transfer_function_error"] = (
@@ -1491,9 +1483,10 @@ class MT(TF, MTLocation):
 
         else:
             new_mt_obj._transfer_function = self._transfer_function.copy()
-            new_mt_obj._transfer_function["transfer_function"] = (
-                self._transfer_function.transfer_function.real * (noise_real)
-                + (1j * self._transfer_function.transfer_function.imag * noise_imag)
+            new_mt_obj._transfer_function[
+                "transfer_function"
+            ] = self._transfer_function.transfer_function.real * (noise_real) + (
+                1j * self._transfer_function.transfer_function.imag * noise_imag
             )
 
             self._transfer_function["transfer_function_error"] = (

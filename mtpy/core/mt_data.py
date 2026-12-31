@@ -44,25 +44,9 @@ from mtpy.imaging import (
 from mtpy.modeling.errors import ModelErrors
 
 from . import mt_data_accessor as _mt_data_accessor  # noqa: F401
+from .coordinate_reference_frame import parse_coordinate_reference_frame
 from .mt_data_tree_index import MTDataTreeIndexStore
 from .mt_dataframe import MTDataFrame
-
-
-COORDINATE_REFERENCE_FRAME_OPTIONS = {
-    "+": "ned",
-    "-": "enu",
-    "z+": "ned",
-    "z-": "enu",
-    "nez+": "ned",
-    "enz-": "enu",
-    "ned": "ned",
-    "enu": "enu",
-    "exp(+ i\\omega t)": "ned",
-    "exp(+i\\omega t)": "ned",
-    "exp(- i\\omega t)": "enu",
-    "exp(-i\\omega t)": "enu",
-    None: "ned",
-}
 
 
 if TYPE_CHECKING:
@@ -86,7 +70,6 @@ class MTData:
     STATIONS_NODE = "stations"
     METADATA_STORAGE_MODES = {"dict", "summary", "cache"}
     DATASET_COPY_MODES = {"deep", "shallow", "none"}
-    COORDINATE_REFERENCE_FRAME = COORDINATE_REFERENCE_FRAME_OPTIONS
     IMPEDANCE_UNITS = IMPEDANCE_UNITS
 
     def __init__(
@@ -167,8 +150,7 @@ class MTData:
         self.tree.attrs.update(attrs)
         self.attrs = self.tree.attrs
 
-        self._coordinate_reference_frame_options = dict(self.COORDINATE_REFERENCE_FRAME)
-        self._coordinate_reference_frame = "+"
+        self._coordinate_reference_frame = "NED"
 
         self._impedance_unit_factors = dict(self.IMPEDANCE_UNITS)
         self._impedance_units = "mt"
@@ -793,9 +775,7 @@ class MTData:
             Reference frame identifier ('NED' or 'ENU')
 
         """
-        return self._coordinate_reference_frame_options[
-            self._coordinate_reference_frame
-        ].upper()
+        return self._coordinate_reference_frame
 
     @coordinate_reference_frame.setter
     def coordinate_reference_frame(self, value: str) -> None:
@@ -824,18 +804,7 @@ class MTData:
         if not isinstance(value, str):
             raise TypeError("Coordinate reference frame input must be a string.")
 
-        normalized = value.strip().lower()
-        if normalized not in self._coordinate_reference_frame_options:
-            raise ValueError(
-                f"{value} is not understood as a reference frame. "
-                f"Options are {self._coordinate_reference_frame_options}"
-            )
-        if normalized in ["ned", "+"]:
-            normalized = "+"
-        elif normalized in ["enu", "-"]:
-            normalized = "-"
-
-        self._coordinate_reference_frame = normalized
+        self._coordinate_reference_frame = parse_coordinate_reference_frame(value)
         self.attrs["coordinate_reference_frame"] = self.coordinate_reference_frame
 
         for station_path in self._iter_station_paths():
@@ -1672,14 +1641,7 @@ class MTData:
         if attrs.get("station") is not None:
             mt_obj.station = attrs["station"]
         if attrs.get("coordinate_reference_frame") is not None:
-            crf = attrs["coordinate_reference_frame"]
-            if isinstance(crf, str):
-                crf_key = crf.upper()
-                if crf_key == "NED":
-                    crf = "+"
-                elif crf_key == "ENU":
-                    crf = "-"
-            mt_obj.coordinate_reference_frame = crf
+            mt_obj.coordinate_reference_frame = attrs["coordinate_reference_frame"]
         if attrs.get("impedance_units") is not None:
             mt_obj.impedance_units = attrs["impedance_units"]
         if attrs.get("datum_crs") is not None:
