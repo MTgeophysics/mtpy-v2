@@ -1,0 +1,59 @@
+name: TestingPandas2
+
+on:
+  push:
+    branches:
+      - '*'
+  pull_request:
+    branches:
+      - '*'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (Python ${{ matrix.python-version }}, pandas 2)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+    defaults:
+      run:
+        shell: bash -el {0}
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Setup Miniforge
+      uses: conda-incubator/setup-miniconda@v3
+      with:
+        miniforge-version: latest
+        channels: conda-forge
+        channel-priority: strict
+        activate-environment: mtpy-v2-test
+        python-version: ${{ matrix.python-version }}
+
+    - name: Install environment
+      run: |
+        mamba env update --name mtpy-v2-test --file environment.yml
+        mamba install --yes "pandas=2"
+        python -m pip install uv
+        uv pip install git+https://github.com/simpeg/pydiso.git
+        uv pip install git+https://github.com/IAGA-DVI-DataStandards/mt-metadata.git@main
+        uv pip install git+https://github.com/IAGA-DVI-DataStandards/mth5.git@master
+        uv pip install git+https://github.com/simpeg/aurora.git@main
+        uv pip install git+https://github.com/MTgeophysics/mtpy_data.git
+        uv pip install -e ".[test]"
+        conda list
+
+    # a later install can silently replace the requested pandas version
+    - name: Check versions
+      run: |
+        python -c "import sys; assert '%d.%d' % sys.version_info[:2] == '${{ matrix.python-version }}', sys.version"
+        python -c "import pandas as pd; print(pd.__version__); assert pd.__version__.startswith('2.')"
+
+    - name: Run tests
+      run: pytest -rA -n 2 --ignore=tests/perf

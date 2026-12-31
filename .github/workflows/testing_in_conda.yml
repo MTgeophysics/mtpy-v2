@@ -13,173 +13,49 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test-matrix:
-    name: Test (${{ matrix.python-version }}, ${{ matrix.pandas-track }}, ${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  test:
+    name: Test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        os: ["ubuntu-latest"]
-        python-version: ["3.11", "3.12", "3.13"]
-        pandas-track: ["pandas2", "pandas3"]
-        include:
-          - python-version: "3.11"
-            pandas-track: "pandas2"
-            pandas-constraint: "<3"
-          - python-version: "3.11"
-            pandas-track: "pandas3"
-            pandas-constraint: ">=3"
-          - python-version: "3.12"
-            pandas-track: "pandas2"
-            pandas-constraint: "<3"
-          - python-version: "3.12"
-            pandas-track: "pandas3"
-            pandas-constraint: ">=3"
-          - python-version: "3.13"
-            pandas-track: "pandas2"
-            pandas-constraint: "<3"
-          - python-version: "3.13"
-            pandas-track: "pandas3"
-            pandas-constraint: ">=3"
+        python-version: ["3.12", "3.13", "3.14"]
+    defaults:
+      run:
+        shell: bash -el {0}
 
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
 
-    - name: Setup Miniconda with Mamba
+    - name: Setup Miniforge
       uses: conda-incubator/setup-miniconda@v3
       with:
-        auto-update-conda: true
+        miniforge-version: latest
         channels: conda-forge
         channel-priority: strict
+        activate-environment: mtpy-v2-test
         python-version: ${{ matrix.python-version }}
-        miniforge-version: latest
-        use-mamba: true
 
-    - name: Cache Conda Packages
-      uses: actions/cache@v3
-      with:
-        path: ~/conda_pkgs_dir
-        key: conda-pkgs-${{ runner.os }}-py${{ matrix.python-version }}-pd${{ matrix.pandas-track }}-${{ hashFiles('environment.yml') }}
-        restore-keys: |
-          conda-pkgs-${{ runner.os }}-py${{ matrix.python-version }}-pd${{ matrix.pandas-track }}-
-
-    - name: Install uv
+    - name: Install environment
       run: |
-        curl -LsSf https://astral.sh/uv/install.sh | sh
-        echo "$HOME/.cargo/bin" >> $GITHUB_PATH
-
-    - name: Install Env
-      shell: bash
-      env:
-        CONDA_OVERRIDE_PYTHON: ${{ matrix.python-version }}
-        PANDAS_CONSTRAINT: pandas${{ matrix.pandas-constraint }}
-      run: |
-        python --version
-        mamba env create -f environment.yml --name mtpy-v2-test python=${{ matrix.python-version }} "$PANDAS_CONSTRAINT"
-        source ~/.profile
-        conda init --all
-        conda activate mtpy-v2-test
-        python --version
+        mamba env update --name mtpy-v2-test --file environment.yml
+        python -m pip install uv
         uv pip install git+https://github.com/simpeg/pydiso.git
-        uv pip install git+https://github.com/kujaku11/mt_metadata@main
-        uv pip install git+https://github.com/kujaku11/mth5.git@master
-        uv pip install git+https://github.com/simpeg/aurora@main
+        uv pip install git+https://github.com/IAGA-DVI-DataStandards/mt-metadata.git@main
+        uv pip install git+https://github.com/IAGA-DVI-DataStandards/mth5.git@master
+        uv pip install git+https://github.com/simpeg/aurora.git@main
         uv pip install git+https://github.com/MTgeophysics/mtpy_data.git
-
-    - name: Install Our Package
-      shell: bash
-      run: |
-        source ~/.profile
-        conda init --all
-        conda activate mtpy-v2-test
-        uv pip install -e .[test]
-        python -c "import pandas as pd; print(f'pandas version: {pd.__version__}')"
+        uv pip install -e ".[test]"
+        python -c "import sys; assert '%d.%d' % sys.version_info[:2] == '${{ matrix.python-version }}', sys.version"
         conda list
 
-    - name: Run Simpeg1D tests (non-Windows)
-      if: runner.os != 'Windows'
-      shell: bash
-      run: |
-        source ~/.profile
-        conda init --all
-        conda activate mtpy-v2-test
-        pytest -rA -q tests/modeling/simpeg/test_simpeg_1d_inversion_recipe.py
-
-    - name: Run Tests
-      shell: bash
-      run: |
-        source ~/.profile
-        conda init --all
-        conda activate mtpy-v2-test
-        pytest -rA -n 2 --ignore=tests/perf
-
-  coverage:
-    name: Coverage (3.12, pandas2, ubuntu-latest)
-    runs-on: ubuntu-latest
-    if: github.event_name == 'push'
-    steps:
-    - uses: actions/checkout@v3
-
-    - name: Setup Miniconda with Mamba
-      uses: conda-incubator/setup-miniconda@v3
-      with:
-        auto-update-conda: true
-        channels: conda-forge
-        channel-priority: strict
-        python-version: "3.12"
-        miniforge-version: latest
-        use-mamba: true
-
-    - name: Cache Conda Packages
-      uses: actions/cache@v3
-      with:
-        path: ~/conda_pkgs_dir
-        key: conda-pkgs-${{ runner.os }}-py3.12-pdpandas2-${{ hashFiles('environment.yml') }}
-        restore-keys: |
-          conda-pkgs-${{ runner.os }}-py3.12-pdpandas2-
-
-    - name: Install uv
-      run: |
-        curl -LsSf https://astral.sh/uv/install.sh | sh
-        echo "$HOME/.cargo/bin" >> $GITHUB_PATH
-
-    - name: Install Env
-      shell: bash
+    - name: Run tests
       env:
-        CONDA_OVERRIDE_PYTHON: "3.12"
-        PANDAS_CONSTRAINT: "pandas<3"
-      run: |
-        python --version
-        mamba env create -f environment.yml --name mtpy-v2-test python=3.12 "$PANDAS_CONSTRAINT"
-        source ~/.profile
-        conda init --all
-        conda activate mtpy-v2-test
-        python --version
-        uv pip install git+https://github.com/simpeg/pydiso.git
-        uv pip install git+https://github.com/kujaku11/mt_metadata@main
-        uv pip install git+https://github.com/kujaku11/mth5.git@master
-        uv pip install git+https://github.com/simpeg/aurora@main
-        uv pip install git+https://github.com/MTgeophysics/mtpy_data.git
-
-    - name: Install Our Package
-      shell: bash
-      run: |
-        source ~/.profile
-        conda init --all
-        conda activate mtpy-v2-test
-        uv pip install -e .[test]
-        python -c "import pandas as pd; print(f'pandas version: {pd.__version__}')"
-        conda list
-
-    - name: Run Tests with Coverage
-      shell: bash
-      run: |
-        source ~/.profile
-        conda init --all
-        conda activate mtpy-v2-test
-        pytest -rA --cov=mtpy --cov-report=xml -n 2 --ignore=tests/perf
+        COVERAGE_ARGS: ${{ github.event_name == 'push' && matrix.python-version == '3.13' && '--cov=mtpy --cov-report=xml' || '' }}
+      run: pytest -rA -n 2 --ignore=tests/perf $COVERAGE_ARGS
 
     - name: Upload coverage to Codecov
+      if: github.event_name == 'push' && matrix.python-version == '3.13'
       uses: codecov/codecov-action@v3
       env:
         CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
